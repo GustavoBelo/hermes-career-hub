@@ -37,6 +37,8 @@ pub struct Caller {
     pub actor: String,
     pub account_id: String,
     pub role: String,
+    pub user_id: Option<String>,
+    pub session_id: Option<String>,
 }
 
 impl Caller {
@@ -207,6 +209,8 @@ impl FromRequestParts<AppState> for Caller {
                     actor: format!("agent:{}", token.label),
                     account_id: token.account_id,
                     role: "agent".to_string(),
+                    user_id: None,
+                    session_id: None,
                 }
             } else if let Some(acc) = find_account_by_config_token_hash(&state.config, &hash) {
                 Caller {
@@ -214,6 +218,8 @@ impl FromRequestParts<AppState> for Caller {
                     actor: format!("agent:{}", acc.agent_profile),
                     account_id: acc.id.clone(),
                     role: "agent".to_string(),
+                    user_id: None,
+                    session_id: None,
                 }
             } else {
                 return Err(AppError::Unauthorized("invalid agent token".to_string()));
@@ -232,6 +238,8 @@ impl FromRequestParts<AppState> for Caller {
                 actor: session.username,
                 account_id: session.account_id,
                 role: session.role,
+                user_id: Some(session.user_id),
+                session_id: Some(session.id),
             }
         } else {
             return Err(AppError::Unauthorized(

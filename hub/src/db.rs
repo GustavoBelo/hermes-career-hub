@@ -15,7 +15,8 @@ use crate::models::{
     CreateScheduleRequest, CreateThreadRequest, DashboardSummary, DecideApprovalRequest, Job,
     JobStage, JobStageHistory, OutboxEvent, PushSubscription, RadioPlaybackState, Schedule,
     ScheduleStatus, ThreadKind, ThreadReadState, UpdateJobRequest, UpdateScheduleStatusRequest,
-    UserInfo, VoiceCall, VoiceDeviceSettings, VoiceNote, VoiceUserSettings,
+    UserInfo, UserSessionInfo, VoiceCall, VoiceDeviceSettings, VoiceNote, VoiceUserSettings,
+    WeeklyScoreboard,
 };
 
 const HUB_SCHEMA: &str = r#"
@@ -512,6 +513,65 @@ impl HubDb {
         let updated = conn.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL",
             params![now_rfc3339(), token_hash],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn list_active_sessions(
+        &self,
+        user_id: &str,
+        current_session_id: Option<&str>,
+    ) -> AppResult<Vec<UserSessionInfo>> {
+        let conn = self.open()?;
+        let now = Utc::now();
+        let mut stmt = conn.prepare(
+            "SELECT id, COALESCE(user_agent, ''), created_at, last_seen_at, expires_at
+             FROM sessions
+             WHERE user_id = ?1 AND revoked_at IS NULL
+             ORDER BY last_seen_at DESC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |row| {
+            let id: String = row.get(0)?;
+            let user_agent: String = row.get(1)?;
+            let created_at: String = row.get(2)?;
+            let last_seen_at: String = row.get(3)?;
+            let expires_at: String = row.get(4)?;
+            Ok((id, user_agent, created_at, last_seen_at, expires_at))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, user_agent, created_at, last_seen_at, expires_at) = row?;
+            let expires = DateTime::parse_from_rfc3339(&expires_at)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| now - Duration::seconds(1));
+            if expires <= now {
+                continue;
+            }
+            let is_current = current_session_id.is_some_and(|cur| cur == id);
+            out.push(UserSessionInfo {
+                id,
+                user_agent,
+                created_at,
+                last_seen_at,
+                expires_at,
+                is_current,
+                current: is_current,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn revoke_session_by_id_for_user(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> AppResult<bool> {
+        let conn = self.open()?;
+        let updated = conn.execute(
+            "UPDATE sessions
+             SET revoked_at = ?1
+             WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+            params![now_rfc3339(), session_id, user_id],
         )?;
         Ok(updated > 0)
     }
@@ -1677,6 +1737,88 @@ impl AccountDb {
             pending_approvals,
             upcoming_schedules,
             pending_outbox,
+        })
+    }
+
+    pub fn weekly_scoreboard(&self) -> AppResult<WeeklyScoreboard> {
+        let conn = self.open()?;
+        let now = Utc::now();
+        let since = (now - Duration::days(7)).to_rfc3339();
+        let week_label = now.format("%G-W%V").to_string();
+
+        let jobs_evaluated: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM jobs
+             WHERE created_at >= ?1 OR (score IS NOT NULL AND updated_at >= ?1)",
+            params![since],
+            |r| r.get(0),
+        )?;
+
+        let applications_submitted: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT job_id) FROM (
+                SELECT job_id FROM job_stage_history WHERE to_stage = 'applied' AND changed_at >= ?1
+                UNION
+                SELECT id AS job_id FROM jobs WHERE stage = 'applied' AND stage_since >= ?1
+             )",
+            params![since],
+            |r| r.get(0),
+        )?;
+
+        let interviews_scheduled: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schedules
+             WHERE created_at >= ?1 AND status != 'cancelled'",
+            params![since],
+            |r| r.get(0),
+        )?;
+
+        let responses_received: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT job_id) FROM (
+                SELECT job_id FROM job_stage_history
+                WHERE to_stage IN ('screening', 'interview', 'offer', 'rejected') AND changed_at >= ?1
+                UNION
+                SELECT id AS job_id FROM jobs
+                WHERE stage IN ('screening', 'interview', 'offer', 'rejected') AND stage_since >= ?1
+             )",
+            params![since],
+            |r| r.get(0),
+        )?;
+
+        let mut stmt = conn.prepare(
+            "SELECT created_at, decided_at FROM approvals
+             WHERE decided_at IS NOT NULL AND decided_at >= ?1",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        let mut turnaround_sum_hours = 0.0_f64;
+        let mut turnaround_count = 0_u64;
+        for row in rows {
+            let (created_raw, decided_raw) = row?;
+            if let (Ok(created), Ok(decided)) = (
+                DateTime::parse_from_rfc3339(&created_raw),
+                DateTime::parse_from_rfc3339(&decided_raw),
+            ) {
+                let secs = (decided.with_timezone(&Utc) - created.with_timezone(&Utc))
+                    .num_seconds()
+                    .max(0);
+                turnaround_sum_hours += secs as f64 / 3600.0;
+                turnaround_count += 1;
+            }
+        }
+        let approval_turnaround_hours = if turnaround_count > 0 {
+            let avg = turnaround_sum_hours / turnaround_count as f64;
+            Some((avg * 10.0).round() / 10.0)
+        } else {
+            None
+        };
+
+        Ok(WeeklyScoreboard {
+            week_label,
+            jobs_evaluated,
+            applications_submitted,
+            interviews_scheduled,
+            responses_received,
+            approval_turnaround_hours,
         })
     }
 

@@ -741,3 +741,165 @@ async fn approval_decisions_cannot_starve_platform_inbox_and_outbox_hides_chat()
     assert!(types.contains(&"approval.decided"));
     assert!(types.iter().all(|t| !t.starts_with("chat.")));
 }
+
+#[tokio::test]
+async fn weekly_scoreboard_aggregates_recent_funnel_and_approvals() {
+    let h = TestHarness::new();
+    let app = build_router(h.state.clone());
+    let alice_cookie = user_session_cookie(&h, &app, "alice_user", "alice").await;
+    let agent_tok = generate_secret_token("cht_");
+    h.state
+        .hub_db
+        .create_agent_token(&sha256_hex(&agent_tok), "alice", "career-agent")
+        .unwrap();
+
+    // Empty account returns zeroes and null turnaround.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/scoreboard/weekly")
+                .header(header::COOKIE, &alice_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let empty = body_json(resp).await;
+    assert!(empty["week_label"].as_str().unwrap().contains("-W"));
+    assert_eq!(empty["jobs_evaluated"], 0);
+    assert_eq!(empty["applications_submitted"], 0);
+    assert_eq!(empty["interviews_scheduled"], 0);
+    assert_eq!(empty["responses_received"], 0);
+    assert!(empty["approval_turnaround_hours"].is_null());
+
+    // Create 2 jobs, move one to applied -> screening, create + decide an approval, schedule an interview.
+    let create_job = |company: &str, title: &str| {
+        let app = app.clone();
+        let tok = agent_tok.clone();
+        let company = company.to_string();
+        let title = title.to_string();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/v1/jobs")
+                        .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({"company": company, "title": title, "score": 88.0}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            body_json(resp).await["job"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    let job1 = create_job("Acme", "Staff Engineer").await;
+    let _job2 = create_job("Globex", "Principal Engineer").await;
+
+    for stage in ["applied", "screening"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/v1/jobs/{job1}/stage"))
+                    .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"stage": stage}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/schedules")
+                .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "job_id": job1,
+                        "title": "Tech Screen",
+                        "proposed_start": "2026-12-22T14:00:00Z",
+                        "proposed_end": "2026-12-22T15:00:00Z"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/approvals")
+                .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"job_id": job1, "gate": "prepare"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let approval = body_json(resp).await["approval"].clone();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/v1/approvals/{}/decide",
+                    approval["id"].as_str().unwrap()
+                ))
+                .header(header::COOKIE, &alice_cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"revision_id": approval["revision_id"], "decision": "approved"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/scoreboard/weekly")
+                .header(header::COOKIE, &alice_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let board = body_json(resp).await;
+    assert_eq!(board["jobs_evaluated"], 2);
+    assert_eq!(board["applications_submitted"], 1);
+    assert_eq!(board["interviews_scheduled"], 1);
+    assert_eq!(board["responses_received"], 1);
+    assert!(board["approval_turnaround_hours"].is_number());
+}

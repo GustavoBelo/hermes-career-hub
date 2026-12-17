@@ -235,6 +235,17 @@ pub struct MeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserSessionInfo {
+    pub id: String,
+    pub user_agent: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub expires_at: String,
+    pub is_current: bool,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub external_key: Option<String>,
@@ -409,6 +420,16 @@ pub struct DashboardSummary {
     pub pending_approvals: i64,
     pub upcoming_schedules: i64,
     pub pending_outbox: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeeklyScoreboard {
+    pub week_label: String,
+    pub jobs_evaluated: i64,
+    pub applications_submitted: i64,
+    pub interviews_scheduled: i64,
+    pub responses_received: i64,
+    pub approval_turnaround_hours: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

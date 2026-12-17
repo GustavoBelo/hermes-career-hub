@@ -38,6 +38,7 @@ use crate::models::{
     MeResponse, MoveStageRequest, NotificationStatusResponse, PlatformOutboundRequest,
     ScheduleStatus, StartVoiceCallRequest, ThreadKind, UpdateJobRequest,
     UpdateRadioPlaybackRequest, UpdateScheduleStatusRequest, UpdateVoiceSettingsRequest,
+    WeeklyScoreboard,
 };
 use crate::notify::{NotificationMessage, dispatch_notification, maybe_dispatch_telegram_fallback};
 use crate::push::VapidKeyPair;
@@ -59,6 +60,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        .route("/auth/sessions", get(list_auth_sessions))
+        .route("/auth/sessions/{id}", delete(revoke_auth_session))
         .route("/jobs", get(list_jobs).post(create_job))
         .route(
             "/jobs/{id}",
@@ -73,6 +76,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/outbox", get(list_outbox))
         .route("/outbox/{id}/ack", post(ack_outbox))
         .route("/dashboard/summary", get(dashboard_summary))
+        .route("/scoreboard/weekly", get(weekly_scoreboard))
         // Chat & platform messaging routes
         .route("/chat/threads", get(list_threads).post(create_thread))
         .route("/chat/threads/{id}", get(get_thread))
@@ -270,6 +274,40 @@ async fn me(State(state): State<AppState>, caller: Caller) -> AppResult<Json<MeR
         approval_mode: account.approval_mode,
         features: account.features.clone(),
     }))
+}
+
+async fn list_auth_sessions(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> AppResult<Json<serde_json::Value>> {
+    caller.require_user()?;
+    let user_id = caller
+        .user_id
+        .as_deref()
+        .ok_or_else(|| AppError::Unauthorized("user session required".to_string()))?;
+    let sessions = state
+        .hub_db
+        .list_active_sessions(user_id, caller.session_id.as_deref())?;
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+async fn revoke_auth_session(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(session_id): Path<String>,
+) -> AppResult<StatusCode> {
+    caller.require_user()?;
+    let user_id = caller
+        .user_id
+        .as_deref()
+        .ok_or_else(|| AppError::Unauthorized("user session required".to_string()))?;
+    let revoked = state
+        .hub_db
+        .revoke_session_by_id_for_user(user_id, &session_id)?;
+    if !revoked {
+        return Err(AppError::NotFound("session not found".to_string()));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]
@@ -572,6 +610,15 @@ async fn dashboard_summary(
     let db = state.account_db(&caller.account_id)?;
     let summary = db.dashboard_summary()?;
     Ok(Json(summary))
+}
+
+async fn weekly_scoreboard(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> AppResult<Json<WeeklyScoreboard>> {
+    let db = state.account_db(&caller.account_id)?;
+    let scoreboard = db.weekly_scoreboard()?;
+    Ok(Json(scoreboard))
 }
 
 #[derive(Debug, Deserialize)]

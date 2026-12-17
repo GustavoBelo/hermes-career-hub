@@ -478,3 +478,149 @@ async fn auth_me_exposes_account_features_per_account() {
     assert_eq!(bob_me["account_id"], "bob");
     assert_eq!(bob_me["features"]["radio"], false);
 }
+
+#[tokio::test]
+async fn auth_sessions_list_and_revoke_enforces_ownership_and_hides_tokens() {
+    let h = TestHarness::new();
+    let pw_hash = hash_password("session-test-secret").unwrap();
+    h.state
+        .hub_db
+        .create_user("alice_user", &pw_hash, "alice", "member")
+        .unwrap();
+    h.state
+        .hub_db
+        .create_user("bob_user", &pw_hash, "bob", "member")
+        .unwrap();
+    let app = build_router(h.state.clone());
+
+    let login = |username: &str, ua: &str| {
+        let app = app.clone();
+        let username = username.to_string();
+        let ua = ua.to_string();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/v1/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::USER_AGENT, ua)
+                        .body(Body::from(
+                            json!({"username": username, "password": "session-test-secret"})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let set_cookie = resp
+                .headers()
+                .get(header::SET_COOKIE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            extract_cookie_pair(&set_cookie)
+        }
+    };
+
+    let alice_s1 = login("alice_user", "Browser-One").await;
+    let alice_s2 = login("alice_user", "Browser-Two").await;
+    let bob_s1 = login("bob_user", "Bob-Browser").await;
+
+    // Listing sessions as alice_s2 returns both alice sessions, marks s2 current, and leaks no tokens.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/sessions")
+                .header(header::COOKIE, &alice_s2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    let sessions = body["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let raw_serialized = body.to_string();
+    assert!(!raw_serialized.contains("token_hash"));
+    assert!(!raw_serialized.contains(alice_s1.split('=').nth(1).unwrap()));
+    assert!(!raw_serialized.contains(alice_s2.split('=').nth(1).unwrap()));
+
+    let current_sessions: Vec<&Value> = sessions
+        .iter()
+        .filter(|s| s["current"] == true && s["is_current"] == true)
+        .collect();
+    assert_eq!(current_sessions.len(), 1);
+    assert_eq!(current_sessions[0]["user_agent"], "Browser-Two");
+
+    let other_session = sessions
+        .iter()
+        .find(|s| s["user_agent"] == "Browser-One")
+        .unwrap();
+    assert_eq!(other_session["current"], false);
+    assert_eq!(other_session["is_current"], false);
+    let other_session_id = other_session["id"].as_str().unwrap().to_string();
+
+    // Bob cannot revoke Alice's session (404).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/auth/sessions/{other_session_id}"))
+                .header(header::COOKIE, &bob_s1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Alice revokes her own other session (204).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/auth/sessions/{other_session_id}"))
+                .header(header::COOKIE, &alice_s2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // Revoked session is rejected on subsequent calls.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/me")
+                .header(header::COOKIE, &alice_s1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Only 1 active session remains for Alice.
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/sessions")
+                .header(header::COOKIE, &alice_s2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let remaining = body_json(resp).await;
+    assert_eq!(remaining["sessions"].as_array().unwrap().len(), 1);
+}
