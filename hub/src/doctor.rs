@@ -187,7 +187,13 @@ pub async fn run_doctor(config_path: &Path) -> DoctorReport {
     // 6. Optional agenttalk-gateway /v1/voice/status reachability
     if let Some(ref url) = config.integrations.agenttalk_gateway_url {
         let target = format!("{}/v1/voice/status", url.trim_end_matches('/'));
-        checks.push(check_http_optional("service.agenttalk_gateway", &target).await);
+        let bearer = config
+            .accounts
+            .iter()
+            .find_map(crate::voice::load_account_agenttalk_token);
+        checks.push(
+            check_http_optional("service.agenttalk_gateway", &target, bearer.as_deref()).await,
+        );
     } else {
         checks.push(CheckResult {
             status: CheckStatus::Ok,
@@ -198,7 +204,7 @@ pub async fn run_doctor(config_path: &Path) -> DoctorReport {
 
     // 7. Optional LiveKit reachability
     if let Some(ref url) = config.integrations.livekit_url {
-        checks.push(check_http_optional("service.livekit", url).await);
+        checks.push(check_http_optional("service.livekit", url, None).await);
     } else {
         checks.push(CheckResult {
             status: CheckStatus::Ok,
@@ -404,7 +410,7 @@ fn encode_sqlite_uri_path(path: &Path) -> String {
         .replace('#', "%23")
 }
 
-async fn check_http_optional(name: &str, url: &str) -> CheckResult {
+async fn check_http_optional(name: &str, url: &str, bearer_token: Option<&str>) -> CheckResult {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -419,7 +425,12 @@ async fn check_http_optional(name: &str, url: &str) -> CheckResult {
         }
     };
 
-    match client.get(url).send().await {
+    let mut req = client.get(url);
+    if let Some(tok) = bearer_token {
+        req = req.bearer_auth(tok);
+    }
+
+    match req.send().await {
         Ok(resp) if resp.status().is_success() => CheckResult {
             status: CheckStatus::Ok,
             name: name.to_string(),

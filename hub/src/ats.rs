@@ -1038,7 +1038,6 @@ fn detect_language(norm_text: &str) -> String {
         "team",
         "responsible",
         "building",
-        "software",
     ];
     let pt_markers = [
         "com",
@@ -1443,4 +1442,18 @@ fn is_stopword(tok: &str) -> bool {
 
 fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_pt_br_job_mentioning_software_detects_pt() {
+        let norm = normalize_ascii_lower("Engenheiro de software para desenvolvimento iOS");
+        assert_eq!(detect_language(&norm), "pt-br");
+
+        let short_with_one_pt = normalize_ascii_lower("Desenvolvedor de software com Rust");
+        assert_eq!(detect_language(&short_with_one_pt), "pt-br");
+    }
 }

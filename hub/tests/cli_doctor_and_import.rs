@@ -169,6 +169,87 @@ async fn doctor_is_strictly_read_only_and_reports_checks() {
     gw_task.abort();
 }
 
+#[tokio::test]
+async fn doctor_sends_agenttalk_bearer_token_when_configured() {
+    use axum::http::{HeaderMap, StatusCode, header};
+
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let token_file = tmp.path().join("agenttalk.token");
+    std::fs::write(&token_file, "at_secret_gateway_token\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let mock_gw = Router::new().route(
+        "/v1/voice/status",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth == "Bearer at_secret_gateway_token" {
+                (StatusCode::OK, Json(json!({"status": "ok"})))
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": "missing or invalid bearer token"})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = listener.local_addr().unwrap();
+    let gw_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gw).await;
+    });
+
+    let cfg_path = tmp.path().join("config.toml");
+    let toml = format!(
+        r#"[server]
+bind = "127.0.0.1:0"
+data_dir = "{}"
+
+[integrations]
+agenttalk_gateway_url = "http://{}"
+
+[[accounts]]
+id = "alice"
+agent_profile = "career-agent"
+approval_mode = "two_stage"
+repo_root = "{}"
+agenttalk_token_file = "{}"
+blocked_files = ["candidato.yaml", ".env", "*.pem", "*.key"]
+"#,
+        data_dir.display(),
+        gw_addr,
+        repo_root.display(),
+        token_file.display()
+    );
+    std::fs::write(&cfg_path, toml).unwrap();
+
+    let report = run_doctor(&cfg_path).await;
+    let gw_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "service.agenttalk_gateway")
+        .expect("gateway check present");
+    assert_eq!(
+        gw_check.status,
+        CheckStatus::Ok,
+        "expected OK, got {:?}: {}",
+        gw_check.status,
+        gw_check.detail
+    );
+
+    gw_task.abort();
+}
+
 #[test]
 fn import_legacy_dry_run_and_apply_are_idempotent_without_outbox_events() {
     let tmp = TempDir::new().unwrap();

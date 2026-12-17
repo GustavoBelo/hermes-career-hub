@@ -37,6 +37,19 @@ export function DossierModal({ jobId, jobTitle, onClose }: DossierModalProps) {
     };
   }, [jobId]);
 
+  useEffect(() => {
+    if (!jobId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [jobId, onClose]);
+
   if (!jobId) return null;
 
   return (
