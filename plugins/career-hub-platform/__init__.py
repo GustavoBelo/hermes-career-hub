@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .adapter import (
@@ -40,14 +41,28 @@ def _resolve_setting(ctx: Any, key: str) -> str | None:
     return None
 
 
-def register(ctx: Any) -> CareerHubPlatformAdapter:
+def register(ctx: Any) -> CareerHubPlatformAdapter | None:
     """Registers the career-hub platform adapter and standalone sender with Hermes."""
-    base_url = _resolve_setting(ctx, "CAREER_HUB_URL") or ""
-    token = _resolve_setting(ctx, "CAREER_HUB_TOKEN") or ""
-    home_channel = _resolve_setting(ctx, "CAREER_HUB_HOME_CHANNEL") or "geral"
-    tg_token = _resolve_setting(ctx, "FALLBACK_TELEGRAM_BOT_TOKEN")
-    tg_chat = _resolve_setting(ctx, "FALLBACK_TELEGRAM_CHAT_ID")
-    tg_api_base = _resolve_setting(ctx, "FALLBACK_TELEGRAM_API_BASE") or "https://api.telegram.org"
+    base_url = _resolve_setting(ctx, "CAREER_HUB_URL") or os.environ.get("CAREER_HUB_URL") or ""
+    token = _resolve_setting(ctx, "CAREER_HUB_TOKEN") or os.environ.get("CAREER_HUB_TOKEN") or ""
+    if not base_url.strip():
+        return None
+    home_channel = (
+        _resolve_setting(ctx, "CAREER_HUB_HOME_CHANNEL")
+        or os.environ.get("CAREER_HUB_HOME_CHANNEL")
+        or "geral"
+    )
+    tg_token = _resolve_setting(ctx, "FALLBACK_TELEGRAM_BOT_TOKEN") or os.environ.get(
+        "FALLBACK_TELEGRAM_BOT_TOKEN"
+    )
+    tg_chat = _resolve_setting(ctx, "FALLBACK_TELEGRAM_CHAT_ID") or os.environ.get(
+        "FALLBACK_TELEGRAM_CHAT_ID"
+    )
+    tg_api_base = (
+        _resolve_setting(ctx, "FALLBACK_TELEGRAM_API_BASE")
+        or os.environ.get("FALLBACK_TELEGRAM_API_BASE")
+        or "https://api.telegram.org"
+    )
 
     adapter = CareerHubPlatformAdapter(
         base_url=base_url,
