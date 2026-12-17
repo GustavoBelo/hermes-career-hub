@@ -204,17 +204,42 @@ class CareerHubToolsTest(unittest.TestCase):
                     PLUGIN.hub_poll_outbox()
             self.assertIn("connection failed", str(ctx.exception))
 
-    def test_register_binds_all_eight_tools(self) -> None:
-        class DummyCtx:
-            def __init__(self, url: str, tok: str) -> None:
-                self.config = {"CAREER_HUB_URL": url, "CAREER_HUB_TOKEN": tok}
-                self.tools: dict[str, Any] = {}
+    def test_register_binds_all_eight_tools_with_strict_hermes_signature(self) -> None:
+        class StrictHermesPluginContext:
+            def __init__(self, config: dict[str, str] | None = None) -> None:
+                self.config = config or {}
+                self.tools: dict[str, dict[str, Any]] = {}
 
-            def register_tool(self, *, name: str, description: str, handler: Any) -> None:
-                self.tools[name] = (description, handler)
+            def register_tool(
+                self,
+                name: str,
+                toolset: str,
+                schema: dict[str, Any],
+                handler: Any,
+                check_fn: Any = None,
+                requires_env: list[str] | None = None,
+                is_async: bool = False,
+                description: str = "",
+                emoji: str = "",
+                override: bool = False,
+            ) -> None:
+                self.tools[name] = {
+                    "name": name,
+                    "toolset": toolset,
+                    "schema": schema,
+                    "handler": handler,
+                    "check_fn": check_fn,
+                    "requires_env": requires_env,
+                    "is_async": is_async,
+                    "description": description,
+                    "emoji": emoji,
+                    "override": override,
+                }
 
-        ctx = DummyCtx(self.base_url, self.token)
-        names = PLUGIN.register(ctx)
+        # Registration must succeed even before env/config is injected.
+        with mock.patch.dict(os.environ, {}, clear=True):
+            ctx = StrictHermesPluginContext()
+            names = PLUGIN.register(ctx)
         self.assertEqual(
             names,
             [
@@ -228,9 +253,36 @@ class CareerHubToolsTest(unittest.TestCase):
                 "hub_update_schedule",
             ],
         )
+        for tool_name in names:
+            entry = ctx.tools[tool_name]
+            self.assertEqual(entry["toolset"], "career_hub")
+            self.assertEqual(entry["requires_env"], ["CAREER_HUB_URL", "CAREER_HUB_TOKEN"])
+            self.assertEqual(entry["schema"]["name"], tool_name)
+            self.assertEqual(entry["schema"]["parameters"]["type"], "object")
+            self.assertIn("properties", entry["schema"]["parameters"])
+            self.assertIn("required", entry["schema"]["parameters"])
+            self.assertTrue(entry["description"])
+
+        # Direct keyword invocation (backward-compatible) resolves env lazily at call time.
         self.state.next_body = {"jobs": []}
-        _, list_fn = ctx.tools["hub_list_jobs"]
+        list_fn = ctx.tools["hub_list_jobs"]["handler"]
         self.assertEqual(list_fn(), {"jobs": []})
+        self.assertEqual(list_fn(stage="triaged"), {"jobs": []})
+        self.assertIn("stage=triaged", self.state.requests[-1]["path"])
+
+        # Hermes convention: positional args dict plus runtime kwargs.
+        self.state.next_body = {"jobs": [{"id": "job-9"}]}
+        res = list_fn({"stage": "applied", "query": "acme"}, task_id="task-1", session_id="s-1")
+        self.assertEqual(res["jobs"][0]["id"], "job-9")
+        self.assertIn("stage=applied", self.state.requests[-1]["path"])
+        self.assertIn("q=acme", self.state.requests[-1]["path"])
+
+    def test_plugin_manifest_omits_unsupported_tools_kind(self) -> None:
+        manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("kind: tools", manifest)
+        self.assertIn("provides_tools:", manifest)
+        for spec in PLUGIN.TOOL_SPECS:
+            self.assertIn(f"- {spec['name']}", manifest)
 
 
 if __name__ == "__main__":

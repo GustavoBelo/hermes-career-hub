@@ -99,7 +99,7 @@ class PlatformHubClient:
     def ack_inbox(self, event_id: str) -> dict[str, Any]:
         return self.request("POST", f"/api/v1/platform/inbox/{event_id}/ack")
 
-    def post_outbound(
+    def _build_outbound_payload(
         self,
         *,
         content: str,
@@ -132,7 +132,63 @@ class PlatformHubClient:
             payload["reply_to_message_id"] = reply_to_message_id
         if client_message_id:
             payload["client_message_id"] = client_message_id
+        return payload
+
+    def post_outbound(
+        self,
+        *,
+        content: str,
+        thread_id: str | None = None,
+        channel: str | None = None,
+        job_id: str | None = None,
+        content_type: str = "text",
+        metadata_json: dict[str, Any] | None = None,
+        card: dict[str, Any] | None = None,
+        reply_to_message_id: str | None = None,
+        client_message_id: str | None = None,
+        priority: bool = False,
+    ) -> dict[str, Any]:
+        payload = self._build_outbound_payload(
+            content=content,
+            thread_id=thread_id,
+            channel=channel,
+            job_id=job_id,
+            content_type=content_type,
+            metadata_json=metadata_json,
+            card=card,
+            reply_to_message_id=reply_to_message_id,
+            client_message_id=client_message_id,
+            priority=priority,
+        )
         return self.request("POST", "/api/v1/platform/outbound", payload=payload)
+
+    def post_agent_reply(
+        self,
+        *,
+        content: str,
+        thread_id: str | None = None,
+        channel: str | None = None,
+        job_id: str | None = None,
+        content_type: str = "text",
+        metadata_json: dict[str, Any] | None = None,
+        card: dict[str, Any] | None = None,
+        reply_to_message_id: str | None = None,
+        client_message_id: str | None = None,
+        priority: bool = False,
+    ) -> dict[str, Any]:
+        payload = self._build_outbound_payload(
+            content=content,
+            thread_id=thread_id,
+            channel=channel,
+            job_id=job_id,
+            content_type=content_type,
+            metadata_json=metadata_json,
+            card=card,
+            reply_to_message_id=reply_to_message_id,
+            client_message_id=client_message_id,
+            priority=priority,
+        )
+        return self.request("POST", "/api/v1/chat/agent-reply", payload=payload)
 
     def stream_inbox(self) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yields `(event_name, json_data)` pairs from `GET /api/v1/platform/stream`."""

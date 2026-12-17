@@ -1,6 +1,5 @@
 name: career-hub-tools
 version: 0.1.0
-kind: tools
 description: Thin HTTP tool plugin connecting a Hermes career agent to hermes-career-hub.
 entrypoint: __init__:register
 config_schema:

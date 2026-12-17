@@ -183,40 +183,223 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "name": "hub_list_jobs",
         "description": "List jobs in the career-hub funnel for this account.",
         "handler": hub_list_jobs,
+        "schema": {
+            "name": "hub_list_jobs",
+            "description": "List jobs in the career-hub funnel for this account.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "stage": {
+                        "type": "string",
+                        "description": "Optional funnel stage filter (e.g. discovered, triaged, preparing, applied).",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional free-text search query matching company, title, or notes.",
+                    },
+                },
+                "required": [],
+            },
+        },
     },
     {
         "name": "hub_upsert_job",
         "description": "Create or idempotently update a job in career-hub.",
         "handler": hub_upsert_job,
+        "schema": {
+            "name": "hub_upsert_job",
+            "description": "Create or idempotently update a job in career-hub.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "company": {"type": "string", "description": "Company name."},
+                    "title": {"type": "string", "description": "Role or job title."},
+                    "external_key": {
+                        "type": "string",
+                        "description": "Stable deduplication key for idempotent upserts.",
+                    },
+                    "stage": {"type": "string", "description": "Funnel stage slug."},
+                    "source_url": {"type": "string", "description": "Original job posting URL."},
+                    "location": {"type": "string", "description": "Job location."},
+                    "compensation": {"type": "string", "description": "Compensation range or text."},
+                    "currency": {"type": "string", "description": "Currency code (e.g. USD, BRL, EUR)."},
+                    "work_model": {
+                        "type": "string",
+                        "description": "Work model (e.g. remote, hybrid, onsite).",
+                    },
+                    "score": {
+                        "type": "number",
+                        "description": "Fit or ATS score for the role.",
+                    },
+                    "dossier_path": {
+                        "type": "string",
+                        "description": "Relative path to the job markdown dossier in the repo.",
+                    },
+                    "notes": {"type": "string", "description": "Additional free-form notes."},
+                },
+                "required": ["company", "title"],
+            },
+        },
     },
     {
         "name": "hub_move_stage",
         "description": "Transition a job to a new funnel stage.",
         "handler": hub_move_stage,
+        "schema": {
+            "name": "hub_move_stage",
+            "description": "Transition a job to a new funnel stage.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Target job ID."},
+                    "stage": {"type": "string", "description": "Destination funnel stage."},
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional reason recorded in stage history.",
+                    },
+                },
+                "required": ["job_id", "stage"],
+            },
+        },
     },
     {
         "name": "hub_create_approval",
         "description": "Create an immutable pending approval revision in career-hub.",
         "handler": hub_create_approval,
+        "schema": {
+            "name": "hub_create_approval",
+            "description": "Create an immutable pending approval revision in career-hub.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Job ID associated with this approval."},
+                    "gate": {
+                        "type": "string",
+                        "description": "Approval gate: prepare (Gate 1), submit (Gate 2), or message.",
+                    },
+                    "payload": {
+                        "type": "object",
+                        "description": "Structured payload displayed to the user for review.",
+                    },
+                    "revision_id": {
+                        "type": "string",
+                        "description": "Optional idempotent revision identifier.",
+                    },
+                },
+                "required": ["job_id", "gate"],
+            },
+        },
     },
     {
         "name": "hub_poll_outbox",
         "description": "Fetch pending outbox events from career-hub.",
         "handler": hub_poll_outbox,
+        "schema": {
+            "name": "hub_poll_outbox",
+            "description": "Fetch pending outbox events from career-hub.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "description": "Outbox status filter (default: pending).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of events to return (default: 50).",
+                    },
+                },
+                "required": [],
+            },
+        },
     },
     {
         "name": "hub_ack_outbox",
         "description": "Acknowledge an outbox event after processing.",
         "handler": hub_ack_outbox,
+        "schema": {
+            "name": "hub_ack_outbox",
+            "description": "Acknowledge an outbox event after processing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "Outbox event ID to acknowledge."},
+                },
+                "required": ["event_id"],
+            },
+        },
     },
     {
         "name": "hub_propose_schedule",
         "description": "Register an interview schedule proposal for calendar-agent arbitration.",
         "handler": hub_propose_schedule,
+        "schema": {
+            "name": "hub_propose_schedule",
+            "description": "Register an interview schedule proposal for calendar-agent arbitration.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Interview or meeting title."},
+                    "proposed_start": {
+                        "type": "string",
+                        "description": "ISO-8601 start timestamp.",
+                    },
+                    "proposed_end": {
+                        "type": "string",
+                        "description": "ISO-8601 end timestamp.",
+                    },
+                    "timezone": {
+                        "type": "string",
+                        "description": "IANA timezone name (default: UTC).",
+                    },
+                    "job_id": {
+                        "type": "string",
+                        "description": "Optional associated job ID.",
+                    },
+                    "notes": {"type": "string", "description": "Optional schedule notes."},
+                },
+                "required": ["title", "proposed_start", "proposed_end"],
+            },
+        },
     },
     {
         "name": "hub_update_schedule",
         "description": "Update a schedule status after calendar-agent feedback.",
         "handler": hub_update_schedule,
+        "schema": {
+            "name": "hub_update_schedule",
+            "description": "Update a schedule status after calendar-agent feedback.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "schedule_id": {"type": "string", "description": "Schedule ID to update."},
+                    "status": {
+                        "type": "string",
+                        "description": "Updated schedule status (e.g. confirmed, conflict, cancelled).",
+                    },
+                    "calendar_agent_status": {
+                        "type": "string",
+                        "description": "Calendar-agent arbitration status (e.g. booked, conflict).",
+                    },
+                    "proposed_start": {
+                        "type": "string",
+                        "description": "Optional updated ISO-8601 start timestamp.",
+                    },
+                    "proposed_end": {
+                        "type": "string",
+                        "description": "Optional updated ISO-8601 end timestamp.",
+                    },
+                    "external_event_id": {
+                        "type": "string",
+                        "description": "External calendar event identifier.",
+                    },
+                    "conflict_alternatives_json": {
+                        "description": "Optional conflict alternatives payload (array or object).",
+                    },
+                    "notes": {"type": "string", "description": "Optional notes."},
+                },
+                "required": ["schedule_id", "status", "calendar_agent_status"],
+            },
+        },
     },
 ]

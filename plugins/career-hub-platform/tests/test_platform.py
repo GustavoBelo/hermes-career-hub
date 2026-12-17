@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import importlib.util
 import json
+import os
 import sys
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 # Load the hyphenated package directory cleanly as `career_hub_platform`.
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -79,7 +84,7 @@ def _make_handler(state: _MockServerState) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length).decode("utf-8") if length > 0 else ""
             body = json.loads(raw) if raw else {}
 
-            if self.path == "/api/v1/platform/outbound":
+            if self.path in ("/api/v1/platform/outbound", "/api/v1/chat/agent-reply"):
                 state.outbound_attempts.append(body)
                 if state.always_fail_outbound or state.fail_outbound_times > 0:
                     if state.fail_outbound_times > 0:
@@ -88,6 +93,7 @@ def _make_handler(state: _MockServerState) -> type[BaseHTTPRequestHandler]:
                     return
                 state.outbound_posts.append(
                     {
+                        "path": self.path,
                         "auth": self.headers.get("Authorization"),
                         "body": body,
                     }
@@ -329,32 +335,192 @@ class CareerHubPlatformTest(unittest.TestCase):
         self.assertEqual(sleeps, [])
         self.assertEqual(self.state.telegram_posts, [])
 
-    def test_register_binds_platform_adapter_via_scoped_secrets(self) -> None:
-        class DummyHermesCtx:
-            def __init__(self, url: str, tok: str) -> None:
-                self._vals = {
-                    "CAREER_HUB_URL": url,
-                    "CAREER_HUB_TOKEN": tok,
-                    "CAREER_HUB_HOME_CHANNEL": "geral",
-                }
+    def test_register_unconditionally_with_strict_hermes_signature(self) -> None:
+        class StrictHermesPluginContext:
+            def __init__(self, vals: dict[str, str] | None = None) -> None:
+                self._vals = vals or {}
                 self.registered: dict[str, Any] = {}
 
             def get_scoped_secret(self, key: str) -> str | None:
                 return self._vals.get(key)
 
-            def register_platform(self, **kwargs: Any) -> None:
-                self.registered = kwargs
+            def register_platform(
+                self,
+                name: str,
+                label: str,
+                adapter_factory: Any,
+                check_fn: Any,
+                validate_config: Any = None,
+                required_env: list[str] | None = None,
+                install_hint: str = "",
+                **entry_kwargs: Any,
+            ) -> None:
+                self.registered = {
+                    "name": name,
+                    "label": label,
+                    "adapter_factory": adapter_factory,
+                    "check_fn": check_fn,
+                    "validate_config": validate_config,
+                    "required_env": required_env,
+                    "install_hint": install_hint,
+                    "entry_kwargs": entry_kwargs,
+                }
 
-        ctx = DummyHermesCtx(self.base_url, self.token)
-        adapter = PLUGIN.register(ctx)
-        self.assertEqual(ctx.registered["platform_id"], "career_hub")
-        self.assertEqual(ctx.registered["cron_deliver_env_var"], "CAREER_HUB_HOME_CHANNEL")
-        self.assertTrue(ctx.registered["credential_exclusive"])
-        self.assertIs(ctx.registered["adapter"], adapter)
+        # Registration must never silently return None when env vars are missing.
+        with mock.patch.dict(os.environ, {}, clear=True):
+            empty_ctx = StrictHermesPluginContext()
+            reg_info = PLUGIN.register(empty_ctx)
+            self.assertEqual(empty_ctx.registered["name"], "career_hub")
+            self.assertEqual(empty_ctx.registered["label"], "Career Hub")
+            self.assertEqual(
+                empty_ctx.registered["required_env"],
+                ["CAREER_HUB_URL", "CAREER_HUB_TOKEN"],
+            )
+            self.assertTrue(empty_ctx.registered["check_fn"]())
+            self.assertFalse(empty_ctx.registered["entry_kwargs"]["is_connected"]())
+            self.assertEqual(
+                empty_ctx.registered["entry_kwargs"]["cron_deliver_env_var"],
+                "CAREER_HUB_HOME_CHANNEL",
+            )
+            self.assertIs(reg_info["adapter_factory"], empty_ctx.registered["adapter_factory"])
 
-        res = ctx.registered["standalone_sender_fn"]("career_hub:geral", "Cron ok")
+        # With credentials via scoped secrets, is_connected and standalone_send work.
+        ctx = StrictHermesPluginContext(
+            {
+                "CAREER_HUB_URL": self.base_url,
+                "CAREER_HUB_TOKEN": self.token,
+                "CAREER_HUB_HOME_CHANNEL": "geral",
+            }
+        )
+        PLUGIN.register(ctx)
+        self.assertTrue(ctx.registered["entry_kwargs"]["is_connected"]())
+        res = ctx.registered["entry_kwargs"]["standalone_sender_fn"]("career_hub:geral", "Cron ok")
         self.assertTrue(res["delivered"])
         self.assertEqual(res["channel"], "career_hub")
+
+    def test_register_filters_entry_kwargs_via_platform_entry_fields(self) -> None:
+        @dataclasses.dataclass
+        class FakePlatformEntry:
+            is_connected: Any = None
+            cron_deliver_env_var: str = ""
+
+        fake_gateway = types.ModuleType("gateway")
+        fake_registry = types.ModuleType("gateway.platform_registry")
+        fake_registry.PlatformEntry = FakePlatformEntry  # type: ignore[attr-defined]
+
+        class StrictCtx:
+            def __init__(self) -> None:
+                self.entry_kwargs: dict[str, Any] = {}
+
+            def register_platform(
+                self,
+                name: str,
+                label: str,
+                adapter_factory: Any,
+                check_fn: Any,
+                validate_config: Any = None,
+                required_env: list[str] | None = None,
+                install_hint: str = "",
+                **entry_kwargs: Any,
+            ) -> None:
+                self.entry_kwargs = entry_kwargs
+
+        with mock.patch.dict(
+            sys.modules,
+            {"gateway": fake_gateway, "gateway.platform_registry": fake_registry},
+        ):
+            ctx = StrictCtx()
+            PLUGIN.register(ctx)
+            self.assertEqual(
+                set(ctx.entry_kwargs.keys()),
+                {"is_connected", "cron_deliver_env_var"},
+            )
+
+    def test_gateway_adapter_connect_poll_send_and_disconnect(self) -> None:
+        @dataclasses.dataclass
+        class FakeMessageEvent:
+            text: str
+            message_type: str
+            source: Any
+            message_id: str
+            raw_message: dict[str, Any]
+
+        @dataclasses.dataclass
+        class FakeSendResult:
+            success: bool
+            message_id: str | None = None
+            error: str | None = None
+
+        class FakeMessageType:
+            TEXT = "text"
+
+        fake_gateway = types.ModuleType("gateway")
+        fake_platforms = types.ModuleType("gateway.platforms")
+        fake_base = types.ModuleType("gateway.platforms.base")
+        fake_base.MessageEvent = FakeMessageEvent  # type: ignore[attr-defined]
+        fake_base.MessageType = FakeMessageType  # type: ignore[attr-defined]
+        fake_base.SendResult = FakeSendResult  # type: ignore[attr-defined]
+
+        self.state.inbox_events = [_sample_inbox_event("evt-gw-1", "msg-gw-1", "Ping gateway")]
+        pconfig = types.SimpleNamespace(
+            extra={
+                "CAREER_HUB_URL": self.base_url,
+                "CAREER_HUB_TOKEN": self.token,
+                "CAREER_HUB_HOME_CHANNEL": "geral",
+                "CAREER_HUB_POLL_INTERVAL": "0.02",
+            }
+        )
+
+        async def scenario() -> None:
+            adapter = PLUGIN.CareerHubGatewayAdapter(pconfig)
+            received: list[Any] = []
+            got_event = asyncio.Event()
+
+            async def on_message(ev: Any) -> None:
+                received.append(ev)
+                got_event.set()
+
+            adapter.set_message_handler(on_message)
+            connected = await adapter.connect()
+            self.assertTrue(connected)
+            await asyncio.wait_for(got_event.wait(), timeout=2.0)
+            # Wait briefly for ack after handle_message finishes.
+            for _ in range(50):
+                if "evt-gw-1" in self.state.acks:
+                    break
+                await asyncio.sleep(0.01)
+
+            self.assertEqual(len(received), 1)
+            ev = received[0]
+            self.assertIsInstance(ev, FakeMessageEvent)
+            self.assertEqual(ev.text, "Ping gateway")
+            self.assertEqual(ev.source["chat_id"], "thr-geral")
+            self.assertEqual(ev.source["chat_type"], "dm")
+            self.assertEqual(ev.source["user_id"], "alice")
+            self.assertEqual(self.state.acks, ["evt-gw-1"])
+
+            send_res = await adapter.send("thr-geral", "Hello from Hermes", reply_to="msg-gw-1")
+            self.assertIsInstance(send_res, FakeSendResult)
+            self.assertTrue(send_res.success)
+            self.assertEqual(send_res.message_id, "msg-out-1")
+            self.assertEqual(self.state.outbound_posts[-1]["path"], "/api/v1/chat/agent-reply")
+            self.assertEqual(self.state.outbound_posts[-1]["body"]["thread_id"], "thr-geral")
+            self.assertEqual(
+                self.state.outbound_posts[-1]["body"]["reply_to_message_id"], "msg-gw-1"
+            )
+
+            await adapter.disconnect()
+            self.assertIsNone(adapter._poll_task)
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "gateway": fake_gateway,
+                "gateway.platforms": fake_platforms,
+                "gateway.platforms.base": fake_base,
+            },
+        ):
+            asyncio.run(scenario())
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@ crashing the Hermes gateway or impacting sibling agent profiles.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
+import os
 import threading
 import uuid
 import time
@@ -17,6 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .client import PlatformHubClient, PlatformHubError, send_telegram_offline_fallback
+
+try:
+    from gateway.platforms.base import BasePlatformAdapter as _HermesBasePlatformAdapter
+except ImportError:
+    _HermesBasePlatformAdapter = None  # type: ignore[assignment]
 
 LOGGER = logging.getLogger("career_hub_platform")
 
@@ -465,3 +473,367 @@ class CareerHubPlatformAdapter:
             "channel": "telegram_fallback" if fallback_ok else "failed",
             "error": last_err,
         }
+
+
+def _resolve_from_ctx(ctx: Any, key: str) -> str | None:
+    if ctx is None:
+        return None
+    for method_name in ("extra_or_secret", "get_scoped_secret", "get_secret", "get_config"):
+        fn = getattr(ctx, method_name, None)
+        if callable(fn):
+            val = fn(key)
+            if val:
+                return str(val)
+    cfg = getattr(ctx, "config", None)
+    if isinstance(cfg, dict) and cfg.get(key):
+        return str(cfg[key])
+    return None
+
+
+def _resolve_pconfig_setting(pconfig: Any, ctx: Any, key: str, default: str = "") -> str:
+    extra = getattr(pconfig, "extra", None)
+    if isinstance(extra, dict) and extra.get(key):
+        return str(extra[key]).strip()
+    if isinstance(pconfig, dict) and pconfig.get(key):
+        return str(pconfig[key]).strip()
+    from_ctx = _resolve_from_ctx(ctx, key)
+    if from_ctx:
+        return from_ctx.strip()
+    from_env = os.environ.get(key)
+    if from_env:
+        return from_env.strip()
+    return default
+
+
+def _build_hermes_message_event(
+    *,
+    text: str,
+    source: Any,
+    message_id: str,
+    raw_message: dict[str, Any],
+) -> Any:
+    try:
+        from gateway.platforms.base import MessageEvent as HermesMessageEvent
+    except ImportError:
+        HermesMessageEvent = None
+
+    if HermesMessageEvent is None:
+        return {
+            "text": text,
+            "source": source,
+            "message_id": message_id,
+            "raw_message": raw_message,
+        }
+
+    message_type: Any = "text"
+    try:
+        from gateway.platforms.base import MessageType as HermesMessageType
+
+        message_type = getattr(HermesMessageType, "TEXT", "text")
+    except ImportError:
+        pass
+
+    candidate_kwargs: dict[str, Any] = {
+        "text": text,
+        "message_type": message_type,
+        "source": source,
+        "message_id": message_id,
+        "raw_message": raw_message,
+    }
+    try:
+        params = inspect.signature(HermesMessageEvent).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if not has_var_kw:
+            candidate_kwargs = {k: v for k, v in candidate_kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        pass
+    return HermesMessageEvent(**candidate_kwargs)
+
+
+def _build_send_result(*, success: bool, message_id: str | None = None, error: str | None = None) -> Any:
+    try:
+        from gateway.platforms.base import SendResult as HermesSendResult
+    except ImportError:
+        HermesSendResult = None
+
+    if HermesSendResult is not None:
+        candidate_kwargs: dict[str, Any] = {"success": success}
+        if message_id is not None:
+            candidate_kwargs["message_id"] = message_id
+        if error is not None:
+            candidate_kwargs["error"] = error
+        try:
+            params = inspect.signature(HermesSendResult).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if not has_var_kw:
+                candidate_kwargs = {k: v for k, v in candidate_kwargs.items() if k in params}
+        except (TypeError, ValueError):
+            pass
+        return HermesSendResult(**candidate_kwargs)
+
+    res: dict[str, Any] = {"success": success, "message_id": message_id}
+    if error is not None:
+        res["error"] = error
+    return res
+
+
+def _resolve_hermes_platform_enum() -> Any:
+    try:
+        from gateway.config import Platform
+
+        attr = getattr(Platform, "CAREER_HUB", None)
+        if attr is not None:
+            return attr
+        try:
+            return Platform("career_hub")
+        except Exception:
+            return "career_hub"
+    except ImportError:
+        return "career_hub"
+
+
+if _HermesBasePlatformAdapter is not None:
+    _GatewayAdapterBase: type[Any] = _HermesBasePlatformAdapter
+else:
+
+    class _GatewayAdapterBase:  # type: ignore[no-redef]
+        """Fallback base when Hermes gateway package is not installed (e.g. unit tests)."""
+
+        def __init__(self, config: Any = None, platform: Any = "career_hub") -> None:
+            self.config = config
+            self.platform = platform
+            self._message_handler: Callable[[Any], Any] | None = None
+            self._running = False
+
+        def set_message_handler(self, handler: Callable[[Any], Any]) -> None:
+            self._message_handler = handler
+
+        def build_source(
+            self,
+            *,
+            chat_id: str,
+            chat_name: str = "",
+            chat_type: str = "dm",
+            user_id: str = "",
+            user_name: str = "",
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                "platform": self.platform,
+                "chat_id": chat_id,
+                "chat_name": chat_name,
+                "chat_type": chat_type,
+                "user_id": user_id,
+                "user_name": user_name,
+                **kwargs,
+            }
+
+        async def handle_message(self, event: Any) -> Any:
+            if self._message_handler is not None:
+                res = self._message_handler(event)
+                if inspect.isawaitable(res):
+                    return await res
+                return res
+            return None
+
+
+class CareerHubGatewayAdapter(_GatewayAdapterBase):
+    """Async Hermes gateway adapter returned by `register_platform`'s `adapter_factory`."""
+
+    platform_id: str = "career_hub"
+    cron_deliver_env_var: str = "CAREER_HUB_HOME_CHANNEL"
+    credential_exclusive: bool = True
+
+    def __init__(
+        self,
+        pconfig: Any = None,
+        *,
+        ctx: Any = None,
+        poll_interval: float | None = None,
+        backoff_schedule: Sequence[float] = DEFAULT_BACKOFF_SCHEDULE,
+    ) -> None:
+        super().__init__(pconfig, _resolve_hermes_platform_enum())
+        self._pconfig = pconfig
+        self._ctx = ctx
+        self.base_url = _resolve_pconfig_setting(pconfig, ctx, "CAREER_HUB_URL")
+        self.token = _resolve_pconfig_setting(pconfig, ctx, "CAREER_HUB_TOKEN")
+        self.home_channel = _resolve_pconfig_setting(
+            pconfig, ctx, "CAREER_HUB_HOME_CHANNEL", default="geral"
+        )
+        raw_interval = (
+            poll_interval
+            if poll_interval is not None
+            else _resolve_pconfig_setting(pconfig, ctx, "CAREER_HUB_POLL_INTERVAL", default="2.0")
+        )
+        try:
+            self.poll_interval = max(0.01, float(raw_interval))
+        except (TypeError, ValueError):
+            self.poll_interval = 2.0
+        self.backoff_schedule = tuple(backoff_schedule) or DEFAULT_BACKOFF_SCHEDULE
+        self.deduplicator = MessageDeduplicator()
+        self._poll_task: asyncio.Task[None] | None = None
+        self._running = False
+        self._consecutive_failures = 0
+        self._client: PlatformHubClient | None = None
+
+    def _get_client(self) -> PlatformHubClient:
+        if self._client is None:
+            url = self.base_url or _resolve_pconfig_setting(self._pconfig, self._ctx, "CAREER_HUB_URL")
+            token = self.token or _resolve_pconfig_setting(
+                self._pconfig, self._ctx, "CAREER_HUB_TOKEN"
+            )
+            self.base_url = url
+            self.token = token
+            self._client = PlatformHubClient(base_url=url, token=token)
+        return self._client
+
+    def _next_backoff(self) -> float:
+        idx = min(self._consecutive_failures, len(self.backoff_schedule) - 1)
+        self._consecutive_failures += 1
+        return self.backoff_schedule[idx]
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        try:
+            self._get_client()
+        except ValueError as exc:
+            LOGGER.warning("Cannot connect career_hub gateway adapter: %s", exc)
+            return False
+
+        if self._poll_task is not None and not self._poll_task.done():
+            return True
+
+        self._running = True
+        self._consecutive_failures = 0
+        self._poll_task = asyncio.create_task(self._poll_loop())
+        return True
+
+    async def disconnect(self) -> None:
+        self._running = False
+        task = self._poll_task
+        self._poll_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+        return {"name": chat_id, "type": "dm"}
+
+    async def _process_inbox_event(self, raw_event: dict[str, Any]) -> bool:
+        event_id = str(raw_event.get("id") or "")
+        event_type = raw_event.get("event_type")
+        client = self._get_client()
+
+        if event_type == "card.action":
+            if event_id:
+                try:
+                    await asyncio.to_thread(client.ack_inbox, event_id)
+                except PlatformHubError as exc:
+                    LOGGER.warning("Failed to ack card.action %s: %s", event_id, exc)
+            return False
+
+        if event_type != "chat.user_message":
+            return False
+
+        payload = raw_event.get("payload_json")
+        if not isinstance(payload, dict):
+            return False
+
+        thread_id = str(payload.get("thread_id") or "")
+        if not event_id or not thread_id:
+            return False
+
+        message_id = str(payload.get("message_id") or raw_event.get("entity_id") or event_id)
+        user_id = str(payload.get("sender_actor") or "user")
+        content = str(payload.get("content") or "")
+
+        dedupe_key = message_id or event_id
+        if self.deduplicator.is_seen(dedupe_key):
+            try:
+                await asyncio.to_thread(client.ack_inbox, event_id)
+            except PlatformHubError as exc:
+                LOGGER.warning("Failed to ack duplicate event %s: %s", event_id, exc)
+            return False
+
+        source = self.build_source(
+            chat_id=thread_id,
+            chat_name=thread_id,
+            chat_type="dm",
+            user_id=user_id,
+            user_name=user_id,
+        )
+        event = _build_hermes_message_event(
+            text=content,
+            source=source,
+            message_id=message_id,
+            raw_message=raw_event,
+        )
+
+        try:
+            await self.handle_message(event)
+        except Exception as exc:
+            LOGGER.exception("Hermes gateway handle_message failed for event %s: %s", event_id, exc)
+            return False
+
+        try:
+            await asyncio.to_thread(client.ack_inbox, event_id)
+        except PlatformHubError as exc:
+            LOGGER.warning("Failed to ack inbox event %s after handling: %s", event_id, exc)
+            return False
+
+        self.deduplicator.record(dedupe_key)
+        return True
+
+    async def _poll_loop(self) -> None:
+        while self._running:
+            try:
+                client = self._get_client()
+                events = await asyncio.to_thread(client.poll_inbox, limit=50)
+                self._consecutive_failures = 0
+                for raw_event in events:
+                    if not self._running:
+                        break
+                    if isinstance(raw_event, dict):
+                        await self._process_inbox_event(raw_event)
+                delay = self.poll_interval
+            except asyncio.CancelledError:
+                raise
+            except (PlatformHubError, Exception) as exc:
+                delay = self._next_backoff()
+                LOGGER.warning("CareerHub gateway poll error (%s); backing off %.1fs", exc, delay)
+
+            if self._running:
+                await asyncio.sleep(delay)
+
+    async def send(
+        self,
+        chat_id: str,
+        content: str,
+        reply_to: str | None = None,
+        thread_id: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        target = (thread_id or chat_id or self.home_channel).strip() or self.home_channel
+        if target.startswith("career_hub:"):
+            target = target.split(":", 1)[1] or self.home_channel
+        try:
+            client = self._get_client()
+            res = await asyncio.to_thread(
+                client.post_agent_reply,
+                content=content,
+                thread_id=target,
+                content_type=str(kwargs.get("content_type") or "text"),
+                metadata_json=kwargs.get("metadata_json"),
+                card=kwargs.get("card"),
+                reply_to_message_id=reply_to,
+                client_message_id=kwargs.get("client_message_id"),
+                priority=bool(kwargs.get("priority", False)),
+            )
+            msg = res.get("message") if isinstance(res, dict) else None
+            msg_id = str(msg.get("id")) if isinstance(msg, dict) and msg.get("id") else None
+            return _build_send_result(success=True, message_id=msg_id)
+        except (PlatformHubError, ValueError, Exception) as exc:
+            LOGGER.warning("CareerHub gateway send failed: %s", exc)
+            return _build_send_result(success=False, error=str(exc))
