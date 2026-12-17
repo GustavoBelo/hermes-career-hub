@@ -109,8 +109,21 @@ def register(ctx: Any) -> dict[str, Any]:
             client_message_id=client_message_id,
         )
 
+    def env_enablement() -> dict[str, Any] | None:
+        url = _resolve_setting(ctx, "CAREER_HUB_URL")
+        token = _resolve_setting(ctx, "CAREER_HUB_TOKEN")
+        if not url or not token:
+            return None
+        return {
+            "CAREER_HUB_URL": url,
+            "CAREER_HUB_TOKEN": token,
+            "CAREER_HUB_HOME_CHANNEL": _resolve_setting(ctx, "CAREER_HUB_HOME_CHANNEL") or "geral",
+        }
+
     optional_entry_kwargs: dict[str, Any] = {
         "is_connected": is_connected,
+        "env_enablement_fn": env_enablement,
+        "trusted_inbound": True,
         "cron_deliver_env_var": CareerHubPlatformAdapter.cron_deliver_env_var,
         "standalone_sender_fn": standalone_send,
         "credential_exclusive": CareerHubPlatformAdapter.credential_exclusive,
