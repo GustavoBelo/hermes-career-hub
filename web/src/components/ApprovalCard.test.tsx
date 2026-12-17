@@ -1,0 +1,121 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ApprovalCard } from "./ApprovalCard";
+import type { Approval, Job } from "../api/types";
+
+const sampleJob: Job = {
+  id: "job_northstar",
+  external_key: "ns-1",
+  company: "Northstar Labs",
+  title: "Staff Platform Engineer",
+  stage: "awaiting_approval",
+  stage_since: "2026-12-16T10:00:00Z",
+  source_url: null,
+  location: "Remoto",
+  compensation: "150.000",
+  currency: "USD",
+  work_model: "PJ",
+  score: 91,
+  dossier_path: "jobs/northstar/_dossie.md",
+  notes: null,
+  created_at: "2026-12-15T10:00:00Z",
+  updated_at: "2026-12-16T10:00:00Z",
+};
+
+const gate2Approval: Approval = {
+  id: "apr_gate2",
+  job_id: "job_northstar",
+  gate: "submit",
+  revision_id: "rev_9c4e21ab8f01",
+  revision_number: 2,
+  payload_json: {
+    summary: "Pacote completo pronto para envio.",
+    letter: "Texto original da carta de apresentação.",
+    sha256: "a4f9c21d88b03e12f90c7a1144b2a9d1",
+    files: [
+      {
+        name: "cv-staff-en.pdf",
+        sha256: "a4f9c21d88b03e12",
+        bytes: 120_000,
+      },
+    ],
+    authored_by: "agent",
+  },
+  status: "pending",
+  decided_at: null,
+  decided_by: null,
+  decision_note: null,
+  created_at: "2026-12-16T10:00:00Z",
+  updated_at: "2026-12-16T10:00:00Z",
+};
+
+describe("ApprovalCard Gate 2 2-tap confirmation & inline revision", () => {
+  it("requires 2 taps for Gate 2 and displays revision, files, and sha256[:8] before deciding", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const onCreateRevision = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ApprovalCard
+        approval={gate2Approval}
+        job={sampleJob}
+        onDecide={onDecide}
+        onCreateRevision={onCreateRevision}
+      />,
+    );
+
+    // 1st tap arms the Gate 2 confirmation without calling the decide endpoint.
+    await user.click(screen.getByRole("button", { name: /Aprovar envio \(1\/2\)/i }));
+    expect(onDecide).not.toHaveBeenCalled();
+
+    const confirmRegion = screen.getByRole("region", {
+      name: /Confirmação em dois toques do Portão 2/i,
+    });
+    expect(confirmRegion).toHaveTextContent("Rev. 2");
+    expect(confirmRegion).toHaveTextContent("a4f9c21d");
+    expect(confirmRegion).toHaveTextContent("cv-staff-en.pdf");
+
+    // Cancel disarms without submitting.
+    await user.click(screen.getByRole("button", { name: /^Cancelar$/i }));
+    expect(onDecide).not.toHaveBeenCalled();
+
+    // Re-arm and complete 2nd tap.
+    await user.click(screen.getByRole("button", { name: /Aprovar envio \(1\/2\)/i }));
+    await user.click(screen.getByRole("button", { name: /Confirmar envio definitivo/i }));
+
+    expect(onDecide).toHaveBeenCalledTimes(1);
+    expect(onDecide).toHaveBeenCalledWith(gate2Approval, "approved", undefined);
+  });
+
+  it("creates a new human-authored revision when edited inline", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const onCreateRevision = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ApprovalCard
+        approval={gate2Approval}
+        job={sampleJob}
+        onDecide={onDecide}
+        onCreateRevision={onCreateRevision}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Editar \(nova revisão\)/i }));
+    const textarea = screen.getByLabelText(/Editar conteúdo/i);
+    await user.clear(textarea);
+    await user.type(textarea, "Carta revisada manualmente.");
+    await user.click(screen.getByRole("button", { name: /Salvar como Rev\. 3/i }));
+
+    expect(onCreateRevision).toHaveBeenCalledTimes(1);
+    expect(onCreateRevision).toHaveBeenCalledWith(
+      gate2Approval,
+      expect.objectContaining({
+        letter: "Carta revisada manualmente.",
+        authored_by: "human",
+        parent_revision_id: "rev_9c4e21ab8f01",
+      }),
+    );
+  });
+});

@@ -1,0 +1,32 @@
+# Role template: Software Engineering
+
+id = "software-engineering"
+label = "Software Engineering"
+default_approval_mode = "two_stage"
+default_currencies = ["USD", "EUR", "GBP", "BRL"]
+
+[stages]
+active = [
+  "new",
+  "triaged",
+  "preparing",
+  "awaiting_approval",
+  "submitting",
+  "applied",
+  "screening",
+  "interview",
+  "offer",
+]
+terminal = ["hired", "rejected", "withdrawn", "closed"]
+
+[review_tabs]
+required = ["summary", "cv", "letter", "form_answers"]
+
+[ats_weights]
+parseability = 20
+structure = 10
+contact = 5
+keywords = 30
+requirements = 15
+content_quality = 10
+language_consistency = 10

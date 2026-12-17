@@ -16,3 +16,6 @@ config.local.toml
 __pycache__/
 *.pyc
 .venv/
+
+# Private literals for scripts/check_public_hygiene.py (never commit)
+.hygiene-local-patterns.txt

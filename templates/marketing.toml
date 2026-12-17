@@ -1,0 +1,32 @@
+# Role template: Marketing
+
+id = "marketing"
+label = "Marketing"
+default_approval_mode = "curation_only"
+default_currencies = ["BRL", "USD", "EUR"]
+
+[stages]
+active = [
+  "new",
+  "triaged",
+  "preparing",
+  "awaiting_approval",
+  "submitting",
+  "applied",
+  "screening",
+  "interview",
+  "offer",
+]
+terminal = ["hired", "rejected", "withdrawn", "closed"]
+
+[review_tabs]
+required = ["summary", "cv", "letter", "form_answers"]
+
+[ats_weights]
+parseability = 20
+structure = 10
+contact = 5
+keywords = 25
+requirements = 15
+content_quality = 15
+language_consistency = 10
