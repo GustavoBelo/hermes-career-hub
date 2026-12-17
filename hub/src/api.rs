@@ -268,6 +268,7 @@ async fn me(State(state): State<AppState>, caller: Caller) -> AppResult<Json<MeR
         role: caller.role,
         agent_profile: account.agent_profile.clone(),
         approval_mode: account.approval_mode,
+        features: account.features.clone(),
     }))
 }
 

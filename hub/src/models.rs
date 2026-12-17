@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::ApprovalMode;
+use crate::config::{AccountFeatures, ApprovalMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -231,6 +231,7 @@ pub struct MeResponse {
     pub role: String,
     pub agent_profile: String,
     pub approval_mode: ApprovalMode,
+    pub features: AccountFeatures,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

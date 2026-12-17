@@ -439,3 +439,42 @@ async fn static_spa_fallback_does_not_shadow_api_404() {
     let body = body_json(resp).await;
     assert!(body["error"].as_str().unwrap().contains("not found"));
 }
+
+#[tokio::test]
+async fn auth_me_exposes_account_features_per_account() {
+    let h = TestHarness::new();
+    let app = build_router(h.state.clone());
+    let alice_cookie = user_session_cookie(&h, &app, "alice_user", "alice").await;
+    let bob_cookie = user_session_cookie(&h, &app, "bob_user", "bob").await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/me")
+                .header(header::COOKIE, &alice_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let alice_me = body_json(resp).await;
+    assert_eq!(alice_me["account_id"], "alice");
+    assert_eq!(alice_me["features"]["radio"], true);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/me")
+                .header(header::COOKIE, &bob_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bob_me = body_json(resp).await;
+    assert_eq!(bob_me["account_id"], "bob");
+    assert_eq!(bob_me["features"]["radio"], false);
+}
