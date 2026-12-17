@@ -233,6 +233,94 @@ fn import_legacy_dry_run_and_apply_are_idempotent_without_outbox_events() {
 }
 
 #[test]
+fn import_legacy_skips_companion_descricao_and_derives_companies() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let legacy_dir = tmp.path().join("career-ops");
+
+    // 1. Folder with main job + companion *-descricao.md -> only main job imported, company Affirm.
+    let affirm_dir = legacy_dir.join("vagas/Affirm/Remoto");
+    std::fs::create_dir_all(&affirm_dir).unwrap();
+    std::fs::write(
+        affirm_dir.join("affirm-senior.md"),
+        "# Senior Backend Engineer\n- **Stage:** triaged\n",
+    )
+    .unwrap();
+    std::fs::write(
+        affirm_dir.join("affirm-senior-descricao.md"),
+        "# Full Job Description\nRaw JD text.\n",
+    )
+    .unwrap();
+
+    // 2. Archived job under _encerradas/<Company>/<Location> -> skips _encerradas and London.
+    let sumup_dir = legacy_dir.join("vagas/_encerradas/SumUp/London");
+    std::fs::create_dir_all(&sumup_dir).unwrap();
+    std::fs::write(sumup_dir.join("sumup-ios.md"), "# Staff iOS Engineer\n").unwrap();
+
+    // 3. Heading using middle dot `Senior iOS · Brex`.
+    let brex_dir = legacy_dir.join("vagas/misc");
+    std::fs::create_dir_all(&brex_dir).unwrap();
+    std::fs::write(brex_dir.join("role.md"), "# Senior iOS · Brex\n").unwrap();
+
+    // 4. Folder containing ONLY *-descricao.md -> still imported.
+    let solo_dir = legacy_dir.join("vagas/Nubank/São Paulo");
+    std::fs::create_dir_all(&solo_dir).unwrap();
+    std::fs::write(
+        solo_dir.join("nubank-staff-descricao.md"),
+        "# Staff Engineer\nOnly description exists here.\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp.path().join("config.toml");
+    write_test_config(&cfg_path, &data_dir, &legacy_dir, None, None);
+    let cfg = Config::load(&cfg_path).unwrap();
+
+    let summary = run_import_legacy(&cfg, "alice", &legacy_dir, true).unwrap();
+    assert_eq!(summary.discovered, 4);
+    assert_eq!(summary.created, 4);
+
+    let db = AccountDb::new(cfg.account_db_path("alice"), "alice".to_string()).unwrap();
+    let jobs = db.list_jobs(None, None).unwrap();
+    assert_eq!(jobs.len(), 4);
+
+    let affirm = jobs
+        .iter()
+        .find(|j| j.dossier_path.as_deref() == Some("vagas/Affirm/Remoto/affirm-senior.md"))
+        .expect("affirm job imported");
+    assert_eq!(affirm.company, "Affirm");
+    assert_eq!(affirm.title, "Senior Backend Engineer");
+    assert!(
+        jobs.iter()
+            .all(|j| j.dossier_path.as_deref()
+                != Some("vagas/Affirm/Remoto/affirm-senior-descricao.md")),
+        "companion *-descricao.md must not be imported as a separate job"
+    );
+
+    let sumup = jobs
+        .iter()
+        .find(|j| j.dossier_path.as_deref() == Some("vagas/_encerradas/SumUp/London/sumup-ios.md"))
+        .expect("sumup job imported");
+    assert_eq!(sumup.company, "SumUp");
+    assert_eq!(sumup.title, "Staff iOS Engineer");
+
+    let brex = jobs
+        .iter()
+        .find(|j| j.dossier_path.as_deref() == Some("vagas/misc/role.md"))
+        .expect("brex job imported");
+    assert_eq!(brex.company, "Brex");
+    assert_eq!(brex.title, "Senior iOS");
+
+    let nubank = jobs
+        .iter()
+        .find(|j| {
+            j.dossier_path.as_deref() == Some("vagas/Nubank/São Paulo/nubank-staff-descricao.md")
+        })
+        .expect("solo *-descricao.md job imported");
+    assert_eq!(nubank.company, "Nubank");
+    assert_eq!(nubank.title, "Staff Engineer");
+}
+
+#[test]
 fn cli_user_add_and_agent_token_create_work_end_to_end() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path().join("data");

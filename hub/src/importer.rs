@@ -143,13 +143,27 @@ pub fn discover_legacy_jobs(
     // Group files by parent directory: if a job directory contains a canonical
     // dossier file (`_dossie.md`, `dossie.md`, `dossier.md`), import only that
     // primary file for the directory so auxiliary files (letters, notes) are not
-    // double-counted as separate jobs.
+    // double-counted as separate jobs. Also track directories that already have
+    // a main non-`*-descricao.md` job file so companion description files are
+    // skipped unless they are the only markdown file in that directory.
     let mut dirs_with_dossier: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut dirs_with_main_md: BTreeSet<PathBuf> = BTreeSet::new();
     for (_, rel) in &md_files {
-        if is_primary_dossier_filename(rel)
-            && let Some(parent) = rel.parent()
-        {
-            dirs_with_dossier.insert(parent.to_path_buf());
+        let file_name_lower = rel
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(file_name_lower.as_str(), "readme.md" | "index.md") {
+            continue;
+        }
+        if let Some(parent) = rel.parent() {
+            if is_primary_dossier_filename(rel) {
+                dirs_with_dossier.insert(parent.to_path_buf());
+            }
+            if !is_companion_descricao_filename(rel) {
+                dirs_with_main_md.insert(parent.to_path_buf());
+            }
         }
     }
 
@@ -165,6 +179,9 @@ pub fn discover_legacy_jobs(
             .unwrap_or_default()
             .to_ascii_lowercase();
         if matches!(file_name_lower.as_str(), "readme.md" | "index.md") {
+            continue;
+        }
+        if is_companion_descricao_filename(&rel) && dirs_with_main_md.contains(&parent) {
             continue;
         }
         let key = rel.to_string_lossy().replace('\\', "/");
@@ -192,6 +209,15 @@ fn is_primary_dossier_filename(rel: &Path) -> bool {
         name.as_str(),
         "_dossie.md" | "dossie.md" | "dossier.md" | "_dossier.md"
     )
+}
+
+fn is_companion_descricao_filename(rel: &Path) -> bool {
+    let name = rel
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.ends_with("-descricao.md")
 }
 
 fn parse_legacy_markdown(rel_posix: &str, content: &str) -> DiscoveredLegacyJob {
@@ -332,6 +358,8 @@ fn trim_quotes(s: &str) -> String {
 }
 
 fn derive_from_heading_or_path(heading: Option<&str>, rel_posix: &str) -> (String, String) {
+    let path_company = company_from_vagas_path(rel_posix);
+
     if let Some(h) = heading {
         if let Some((left, right)) = h.split_once(" - ") {
             return (left.trim().to_string(), right.trim().to_string());
@@ -339,7 +367,14 @@ fn derive_from_heading_or_path(heading: Option<&str>, rel_posix: &str) -> (Strin
         if let Some((left, right)) = h.split_once(" | ") {
             return (left.trim().to_string(), right.trim().to_string());
         }
-        return ("Unknown Company".to_string(), h.trim().to_string());
+        if let Some((left, right)) = split_heading_middot(h) {
+            return orient_company_and_title(left, right, path_company.as_deref(), true);
+        }
+        if let Some((left, right)) = split_heading_dot_space(h) {
+            return orient_company_and_title(left, right, path_company.as_deref(), false);
+        }
+        let company = path_company.unwrap_or_else(|| "Unknown Company".to_string());
+        return (company, h.trim().to_string());
     }
 
     let path = Path::new(rel_posix);
@@ -354,11 +389,209 @@ fn derive_from_heading_or_path(heading: Option<&str>, rel_posix: &str) -> (Strin
             .unwrap_or("legacy-job")
     };
 
+    if let Some(company) = path_company {
+        let lower_slug = slug.to_ascii_lowercase();
+        let lower_company = company.to_ascii_lowercase();
+        let role_slug = lower_slug
+            .strip_prefix(&format!("{lower_company}-"))
+            .or_else(|| lower_slug.strip_prefix(&format!("{lower_company}_")))
+            .map(|rest| &slug[slug.len() - rest.len()..])
+            .unwrap_or(slug);
+        return (company, title_case_slug(role_slug));
+    }
+
     if let Some((company, role)) = slug.split_once('-') {
         (title_case_slug(company), title_case_slug(role))
     } else {
         (title_case_slug(slug), "Role".to_string())
     }
+}
+
+fn split_heading_middot(h: &str) -> Option<(&str, &str)> {
+    let mut parts = h
+        .split('\u{00b7}')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let first = parts.next()?;
+    let second = parts.next()?;
+    Some((first, second))
+}
+
+fn split_heading_dot_space(h: &str) -> Option<(&str, &str)> {
+    let (left, right) = h.split_once(". ")?;
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    let last_token = left
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        last_token.as_str(),
+        "sr" | "jr" | "dr" | "mr" | "mrs" | "ms" | "st" | "no" | "vs" | "inc" | "ltd"
+    ) {
+        return None;
+    }
+    Some((left, right))
+}
+
+fn orient_company_and_title(
+    left: &str,
+    right: &str,
+    path_company: Option<&str>,
+    prefer_right_company: bool,
+) -> (String, String) {
+    if let Some(pc) = path_company {
+        if left.eq_ignore_ascii_case(pc) {
+            return (left.to_string(), right.to_string());
+        }
+        if right.eq_ignore_ascii_case(pc) {
+            return (right.to_string(), left.to_string());
+        }
+    }
+    let left_is_role = looks_like_role_title(left);
+    let right_is_role = looks_like_role_title(right);
+    match (left_is_role, right_is_role) {
+        (true, false) => (right.to_string(), left.to_string()),
+        (false, true) => (left.to_string(), right.to_string()),
+        _ if prefer_right_company => (right.to_string(), left.to_string()),
+        _ => (left.to_string(), right.to_string()),
+    }
+}
+
+fn looks_like_role_title(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            let lower = tok.to_lowercase();
+            matches!(
+                lower.as_str(),
+                "engineer"
+                    | "developer"
+                    | "dev"
+                    | "architect"
+                    | "manager"
+                    | "lead"
+                    | "staff"
+                    | "senior"
+                    | "sr"
+                    | "junior"
+                    | "jr"
+                    | "principal"
+                    | "director"
+                    | "head"
+                    | "ios"
+                    | "android"
+                    | "mobile"
+                    | "backend"
+                    | "frontend"
+                    | "fullstack"
+                    | "software"
+                    | "swe"
+                    | "sre"
+                    | "devops"
+                    | "data"
+                    | "product"
+                    | "designer"
+                    | "analyst"
+                    | "specialist"
+                    | "engenheiro"
+                    | "engenheira"
+                    | "desenvolvedor"
+                    | "desenvolvedora"
+                    | "pleno"
+                    | "sênior"
+                    | "gerente"
+                    | "analista"
+                    | "arquiteto"
+                    | "especialista"
+                    | "tech"
+            )
+        })
+}
+
+fn company_from_vagas_path(rel_posix: &str) -> Option<String> {
+    let parts: Vec<&str> = rel_posix.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let start_idx = parts
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case("vagas"))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    // Exclude the filename itself (last segment).
+    let dir_segments = &parts[start_idx..parts.len().saturating_sub(1)];
+    for &seg in dir_segments {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() || trimmed.starts_with('_') || is_location_folder(trimmed) {
+            continue;
+        }
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn is_location_folder(name: &str) -> bool {
+    let normalized = name.trim().to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "remoto"
+            | "remote"
+            | "hibrido"
+            | "híbrido"
+            | "hybrid"
+            | "presencial"
+            | "onsite"
+            | "on-site"
+            | "london"
+            | "londres"
+            | "berlin"
+            | "berlim"
+            | "paris"
+            | "sao paulo"
+            | "são paulo"
+            | "sao-paulo"
+            | "são-paulo"
+            | "sp"
+            | "osasco"
+            | "barueri"
+            | "curitiba"
+            | "rio de janeiro"
+            | "belo horizonte"
+            | "florianopolis"
+            | "florianópolis"
+            | "porto alegre"
+            | "campinas"
+            | "lisbon"
+            | "lisboa"
+            | "porto"
+            | "amsterdam"
+            | "dublin"
+            | "madrid"
+            | "barcelona"
+            | "munich"
+            | "zurich"
+            | "new york"
+            | "nyc"
+            | "san francisco"
+            | "seattle"
+            | "austin"
+            | "toronto"
+            | "brasil"
+            | "brazil"
+            | "usa"
+            | "us"
+            | "uk"
+            | "eu"
+            | "europe"
+            | "europa"
+            | "latam"
+            | "global"
+    )
 }
 
 fn title_case_slug(slug: &str) -> String {
@@ -373,4 +606,46 @@ fn title_case_slug(slug: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_with_middot_and_dot_space_and_path_fallback() {
+        let (company, title) =
+            derive_from_heading_or_path(Some("Senior iOS · Brex"), "vagas/misc/role.md");
+        assert_eq!(company, "Brex");
+        assert_eq!(title, "Senior iOS");
+
+        let (company, title) = derive_from_heading_or_path(
+            Some("Senior iOS Engineer. Affirm"),
+            "vagas/Affirm/Remoto/affirm-senior.md",
+        );
+        assert_eq!(company, "Affirm");
+        assert_eq!(title, "Senior iOS Engineer");
+
+        // Heading without separator falls back to company directory under vagas/ skipping _encerradas and locations.
+        let (company, title) = derive_from_heading_or_path(
+            Some("Senior iOS Engineer"),
+            "vagas/_encerradas/SumUp/London/sumup-ios.md",
+        );
+        assert_eq!(company, "SumUp");
+        assert_eq!(title, "Senior iOS Engineer");
+
+        // Abbreviation "Sr. iOS Engineer" must not split on ". " and falls back to path company.
+        let (company, title) = derive_from_heading_or_path(
+            Some("Sr. iOS Engineer"),
+            "vagas/Affirm/Remoto/affirm-senior.md",
+        );
+        assert_eq!(company, "Affirm");
+        assert_eq!(title, "Sr. iOS Engineer");
+
+        // No separator and no parent company directory falls back to Unknown Company.
+        let (company, title) =
+            derive_from_heading_or_path(Some("Staff Engineer"), "vagas/standalone.md");
+        assert_eq!(company, "Unknown Company");
+        assert_eq!(title, "Staff Engineer");
+    }
 }
