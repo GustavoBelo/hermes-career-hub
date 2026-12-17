@@ -1,0 +1,6 @@
+hermes-career-hub
+Copyright 2026 Gustavo Belo
+
+This product includes software developed as an original, clean-room
+implementation in Rust, TypeScript, and Python for self-hosted career
+workflows integrated with Hermes Agent (MIT License).
