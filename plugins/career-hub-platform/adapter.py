@@ -499,6 +499,14 @@ def _resolve_pconfig_setting(pconfig: Any, ctx: Any, key: str, default: str = ""
     from_ctx = _resolve_from_ctx(ctx, key)
     if from_ctx:
         return from_ctx.strip()
+    try:
+        from agent.secret_scope import current_secret_scope
+
+        scope = current_secret_scope()
+        if isinstance(scope, dict) and scope.get(key):
+            return str(scope[key]).strip()
+    except ImportError:
+        pass
     from_env = os.environ.get(key)
     if from_env:
         return from_env.strip()

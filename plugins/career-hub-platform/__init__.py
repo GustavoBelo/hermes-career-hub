@@ -47,6 +47,14 @@ def _resolve_setting(ctx: Any, key: str, pconfig: Any = None) -> str | None:
         cfg = getattr(ctx, "config", None)
         if isinstance(cfg, dict) and cfg.get(key):
             return str(cfg[key]).strip()
+    try:
+        from agent.secret_scope import current_secret_scope
+
+        scope = current_secret_scope()
+        if isinstance(scope, dict) and scope.get(key):
+            return str(scope[key]).strip()
+    except ImportError:
+        pass
     env_val = os.environ.get(key)
     return env_val.strip() if env_val else None
 
