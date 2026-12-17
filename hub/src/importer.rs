@@ -361,20 +361,33 @@ fn derive_from_heading_or_path(heading: Option<&str>, rel_posix: &str) -> (Strin
     let path_company = company_from_vagas_path(rel_posix);
 
     if let Some(h) = heading {
+        let h = h.trim();
+        if let Some((left, right)) = split_heading_dot_space(h) {
+            return orient_company_and_title(left, right, path_company.as_deref(), false);
+        }
+        if let Some((left, right)) = split_heading_middot(h) {
+            return orient_company_and_title(left, right, path_company.as_deref(), true);
+        }
+        if let Some(ref pc) = path_company {
+            for sep in [" - ", " | "] {
+                if let Some((left, right)) = h.split_once(sep) {
+                    if matches_company(left, pc) {
+                        return (left.trim().to_string(), right.trim().to_string());
+                    }
+                    if matches_company(right, pc) {
+                        return (right.trim().to_string(), left.trim().to_string());
+                    }
+                }
+            }
+            return (pc.clone(), h.to_string());
+        }
         if let Some((left, right)) = h.split_once(" - ") {
             return (left.trim().to_string(), right.trim().to_string());
         }
         if let Some((left, right)) = h.split_once(" | ") {
             return (left.trim().to_string(), right.trim().to_string());
         }
-        if let Some((left, right)) = split_heading_middot(h) {
-            return orient_company_and_title(left, right, path_company.as_deref(), true);
-        }
-        if let Some((left, right)) = split_heading_dot_space(h) {
-            return orient_company_and_title(left, right, path_company.as_deref(), false);
-        }
-        let company = path_company.unwrap_or_else(|| "Unknown Company".to_string());
-        return (company, h.trim().to_string());
+        return ("Unknown Company".to_string(), h.to_string());
     }
 
     let path = Path::new(rel_posix);
@@ -436,6 +449,18 @@ fn split_heading_dot_space(h: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((left, right))
+}
+
+fn matches_company(candidate: &str, path_company: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    }
+    let c = norm(candidate);
+    let p = norm(path_company);
+    !c.is_empty() && !p.is_empty() && (c == p || c.starts_with(&p) || p.starts_with(&c))
 }
 
 fn orient_company_and_title(
