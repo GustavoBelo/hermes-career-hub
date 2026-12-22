@@ -234,6 +234,7 @@ export function connectChatStream(
 
     source.addEventListener("approval.created", handleApprovalEvent);
     source.addEventListener("approval.decided", handleApprovalEvent);
+    source.addEventListener("approval.withdrawn", handleApprovalEvent);
 
     source.addEventListener("lagged", (ev) => {
       try {

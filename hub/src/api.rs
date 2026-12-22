@@ -38,9 +38,11 @@ use crate::models::{
     MeResponse, MoveStageRequest, NotificationStatusResponse, PlatformOutboundRequest,
     ScheduleStatus, StartVoiceCallRequest, ThreadKind, UpdateJobRequest,
     UpdateRadioPlaybackRequest, UpdateScheduleStatusRequest, UpdateVoiceSettingsRequest,
-    WeeklyScoreboard,
+    WeeklyScoreboard, WithdrawApprovalRequest,
 };
-use crate::notify::{NotificationMessage, dispatch_notification, maybe_dispatch_telegram_fallback};
+use crate::notify::{
+    NotificationMessage, approval_prompt, dispatch_notification, maybe_dispatch_telegram_fallback,
+};
 use crate::push::VapidKeyPair;
 use crate::radio::{
     is_safe_episode_id, list_episodes, resolve_episode_audio_path, stream_file_with_range,
@@ -71,6 +73,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/jobs/{id}/dossier", get(get_job_dossier))
         .route("/approvals", get(list_approvals).post(create_approval))
         .route("/approvals/{id}/decide", post(decide_approval))
+        .route("/approvals/{id}/withdraw", post(withdraw_approval))
         .route("/schedules", get(list_schedules).post(create_schedule))
         .route("/schedules/{id}/status", post(update_schedule_status))
         .route("/outbox", get(list_outbox))
@@ -489,13 +492,14 @@ async fn create_approval(
         None,
         json!({ "approval": approval }),
     );
-    if let Some(account) = state.config.account(&caller.account_id) {
+    // Whoever edits a revision in the app is already looking at it.
+    let notify = !req.silent && caller.kind == CallerKind::Agent;
+    if notify && let Some(account) = state.config.account(&caller.account_id) {
+        let job = db.get_job(&approval.job_id).unwrap_or_default();
+        let (title, body) = approval_prompt(&approval, job.as_ref());
         let notif = NotificationMessage {
-            title: format!("Approval needed ({})", approval.gate.as_str()),
-            body: format!(
-                "Revision {} awaiting decision for job {}",
-                approval.revision_number, approval.job_id
-            ),
+            title,
+            body,
             deep_link_path: "/aprovacoes".to_string(),
             event_type: outbox.event_type.clone(),
             entity_id: outbox.entity_id.clone(),
@@ -524,6 +528,26 @@ async fn decide_approval(
     );
     if let Some(account) = state.config.account(&caller.account_id) {
         maybe_dispatch_telegram_fallback(&state.config, account, db, outbox);
+    }
+    Ok(Json(json!({ "approval": approval })))
+}
+
+/// Open to agents, unlike `decide`: withdrawing can only close a question, never approve it.
+async fn withdraw_approval(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    Json(req): Json<WithdrawApprovalRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.account_db(&caller.account_id)?;
+    let (approval, changed) = db.withdraw_approval(&id, &req)?;
+    if changed {
+        state.publish_event(
+            &caller.account_id,
+            "approval.withdrawn",
+            None,
+            json!({ "approval": approval }),
+        );
     }
     Ok(Json(json!({ "approval": approval })))
 }
@@ -940,7 +964,7 @@ async fn platform_outbound(
         let should_push = req.priority || state.active_user_stream_count(&caller.account_id) == 0;
         if should_push && let Some(account) = state.config.account(&caller.account_id) {
             let notif = NotificationMessage {
-                title: format!("New message in {}", thread.title),
+                title: format!("Nova mensagem em {}", thread.title),
                 body: message.content.chars().take(180).collect(),
                 deep_link_path: format!("/chat/{}", thread.id),
                 event_type: "chat.agent_message".to_string(),

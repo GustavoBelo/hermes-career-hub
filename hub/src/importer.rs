@@ -320,6 +320,7 @@ fn parse_legacy_markdown(rel_posix: &str, content: &str) -> DiscoveredLegacyJob 
         company,
         title,
         stage: Some(stage),
+        stage_since: None,
         source_url,
         location,
         compensation,

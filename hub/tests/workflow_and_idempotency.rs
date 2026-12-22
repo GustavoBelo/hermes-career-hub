@@ -464,6 +464,19 @@ async fn optional_telegram_fallback_webhook_delivers_when_configured() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(received.lock().unwrap().is_empty());
 
+    // Neither must a card the agent marks as already announced elsewhere.
+    let resp = app
+        .clone()
+        .oneshot(post(
+            "/api/v1/approvals",
+            json!({"job_id": job_id, "gate": "prepare", "silent": true}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(received.lock().unwrap().is_empty());
+
     // A new approval is a priority event: Telegram fires with a working deep link.
     let resp = app
         .oneshot(post(
@@ -486,6 +499,7 @@ async fn optional_telegram_fallback_webhook_delivers_when_configured() {
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0]["chat_id"], "100000001");
     let text = msgs[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Enviar a candidatura?\nContoso · Engineer\n"));
     assert!(text.contains("approval.created"));
     assert!(text.contains("https://hub.example.ts.net:8443/aprovacoes"));
 
@@ -902,4 +916,123 @@ async fn weekly_scoreboard_aggregates_recent_funnel_and_approvals() {
     assert_eq!(board["interviews_scheduled"], 1);
     assert_eq!(board["responses_received"], 1);
     assert!(board["approval_turnaround_hours"].is_number());
+}
+
+#[tokio::test]
+async fn agent_can_withdraw_a_pending_approval_but_never_answer_it() {
+    let h = TestHarness::new();
+    let tok = generate_secret_token("cht_");
+    h.state
+        .hub_db
+        .create_agent_token(&sha256_hex(&tok), "alice", "career-agent")
+        .unwrap();
+    let app = build_router(h.state.clone());
+    let cookie = user_session_cookie(&h, &app, "alice", "alice").await;
+
+    let post = |uri: String, body: Value, auth: Option<&str>| {
+        let mut b = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        b = match auth {
+            Some(c) => b.header(header::COOKIE, c.to_string()),
+            None => b.header(header::AUTHORIZATION, format!("Bearer {tok}")),
+        };
+        app.clone()
+            .oneshot(b.body(Body::from(body.to_string())).unwrap())
+    };
+
+    let resp = post(
+        "/api/v1/jobs".into(),
+        json!({"company": "Northwind", "title": "Staff Engineer"}),
+        None,
+    )
+    .await
+    .unwrap();
+    let job_id = body_json(resp).await["job"]["id"].clone();
+    let create = |revision: &str| {
+        post(
+            "/api/v1/approvals".into(),
+            json!({"job_id": job_id, "gate": "prepare", "revision_id": revision}),
+            None,
+        )
+    };
+    let first = body_json(create("post-1").await.unwrap()).await["approval"].clone();
+    let withdraw = format!(
+        "/api/v1/approvals/{}/withdraw",
+        first["id"].as_str().unwrap()
+    );
+
+    let resp = post(withdraw.clone(), json!({"revision_id": "other"}), None)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    let body = json!({"revision_id": "post-1", "reason": "Decided on the forum"});
+    // The second call is a retry after a lost response.
+    for _ in 0..2 {
+        let resp = post(withdraw.clone(), body.clone(), None).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let approval = body_json(resp).await["approval"].clone();
+        assert_eq!(approval["status"], "superseded");
+        assert_eq!(approval["decision_note"], "Decided on the forum");
+        assert!(approval["decided_at"].is_null());
+    }
+
+    let decide = |approval: &Value| {
+        post(
+            format!(
+                "/api/v1/approvals/{}/decide",
+                approval["id"].as_str().unwrap()
+            ),
+            json!({"revision_id": approval["revision_id"], "decision": "approved"}),
+            Some(&cookie),
+        )
+    };
+    assert_eq!(decide(&first).await.unwrap().status(), StatusCode::CONFLICT);
+
+    // Once the user has answered, the agent cannot take the question back.
+    let second = body_json(create("post-2").await.unwrap()).await["approval"].clone();
+    assert_eq!(decide(&second).await.unwrap().status(), StatusCode::OK);
+    let resp = post(
+        format!(
+            "/api/v1/approvals/{}/withdraw",
+            second["id"].as_str().unwrap()
+        ),
+        json!({"revision_id": "post-2"}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn mirrored_jobs_keep_the_real_stage_date() {
+    let h = TestHarness::new();
+    let db = h.state.account_db("alice").unwrap();
+    let upsert = |stage: &str, since: Option<&str>| {
+        let req = serde_json::from_value(json!({
+            "external_key": "forum:1", "company": "Northwind", "title": "Staff Engineer",
+            "stage": stage, "stage_since": since,
+        }))
+        .unwrap();
+        db.upsert_job(&req, "agent:career-agent", false)
+    };
+
+    let (job, _) = upsert("triaged", Some("2026-10-12T14:21:25-03:00")).unwrap();
+    assert_eq!(job.stage_since, "2026-10-12T17:21:25+00:00");
+    let (job, _) = upsert("applied", Some("2026-10-15T20:53:36-03:00")).unwrap();
+    assert_eq!(job.stage_since, "2026-10-15T23:53:36+00:00");
+    let history = db.get_job_history(&job.id).unwrap();
+    assert_eq!(history[0].changed_at, job.stage_since);
+
+    // An application sent in October is not one of this week's, even if synced today.
+    assert_eq!(db.weekly_scoreboard().unwrap().applications_submitted, 0);
+
+    // Without the date nothing changes: same stage, same clock.
+    let (again, _) = upsert("applied", None).unwrap();
+    assert_eq!(again.stage_since, job.stage_since);
+
+    assert!(upsert("applied", Some("last week")).is_err());
 }

@@ -123,6 +123,18 @@ export function App() {
     () => Object.fromEntries(jobs.map((j) => [j.id, j])),
     [jobs],
   );
+  // A card can arrive live for a job created after the page loaded; without the job it would
+  // show only an id.
+  const hasUnknownJob = liveState.approvals.some(
+    (a) => a.status === "pending" && !jobsById[a.job_id],
+  );
+  useEffect(() => {
+    if (authState !== "authenticated" || !hasUnknownJob) return;
+    void apiClient
+      .listJobs()
+      .then(setJobs)
+      .catch(() => {});
+  }, [authState, hasUnknownJob]);
   const approvalsById = useMemo(
     () => Object.fromEntries(liveState.approvals.map((a) => [a.id, a])),
     [liveState.approvals],

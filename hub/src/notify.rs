@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::config::{AccountConfig, Config, IntegrationsConfig};
 use crate::db::AccountDb;
-use crate::models::{OutboxEvent, PushSubscription};
+use crate::models::{Approval, ApprovalGate, Job, OutboxEvent, PushSubscription};
 use crate::push::{PushSendOutcome, VapidKeyPair, send_web_push};
 
 #[derive(Debug, Clone)]
@@ -44,6 +44,24 @@ pub fn is_priority_event(event_type: &str) -> bool {
         event_type,
         "approval.created" | "chat.agent_message" | "schedule.reminder" | "alert.critical"
     )
+}
+
+/// Title and body of an approval notification. On a locked phone this is all the user gets to
+/// decide whether to open the app, so it names the job instead of carrying ids.
+pub fn approval_prompt(approval: &Approval, job: Option<&Job>) -> (String, String) {
+    let title = match approval.gate {
+        ApprovalGate::Prepare => "Preparar o pacote?",
+        ApprovalGate::Submit => "Enviar a candidatura?",
+        ApprovalGate::Message => "Aprovar a mensagem?",
+    };
+    let mut body = match job {
+        Some(job) => format!("{} · {}", job.company, job.title),
+        None => format!("Vaga {}", approval.job_id),
+    };
+    if approval.revision_number > 1 {
+        body.push_str(&format!(" (Rev. {})", approval.revision_number));
+    }
+    (title.to_string(), body)
 }
 
 /// Critical events bypass quiet hours.
@@ -201,7 +219,7 @@ pub async fn dispatch_notification_at(
         for sub in &active_subs {
             push_attempted += 1;
             let body_text = if sub.preview_mode == "discreet" {
-                "New activity waiting in Career Hub".to_string()
+                "Há novidades no Career Hub".to_string()
             } else {
                 notification.body.clone()
             };
@@ -442,10 +460,7 @@ async fn send_telegram_fallback(
         token
     );
     let deep_link = build_deep_link(public_url, &notification.deep_link_path);
-    let mut text = format!(
-        "[career-hub:{}] {} (entity: {})",
-        account.id, notification.event_type, notification.entity_id
-    );
+    let mut text = notification.title.clone();
     if !notification.body.is_empty() && !notification.body.contains(&notification.entity_id) {
         let preview: String = notification.body.chars().take(180).collect();
         text.push_str(&format!("\n{preview}"));
@@ -453,6 +468,10 @@ async fn send_telegram_fallback(
     if !deep_link.is_empty() {
         text.push_str(&format!("\n{deep_link}"));
     }
+    text.push_str(&format!(
+        "\n[career-hub:{}] {}",
+        account.id, notification.event_type
+    ));
     if push_error.is_some() {
         text.push_str("\n(Web Push failed; check subscription in Hub settings)");
     }

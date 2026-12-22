@@ -16,7 +16,7 @@ use crate::models::{
     JobStage, JobStageHistory, OutboxEvent, PushSubscription, RadioPlaybackState, Schedule,
     ScheduleStatus, ThreadKind, ThreadReadState, UpdateJobRequest, UpdateScheduleStatusRequest,
     UserInfo, UserSessionInfo, VoiceCall, VoiceDeviceSettings, VoiceNote, VoiceUserSettings,
-    WeeklyScoreboard,
+    WeeklyScoreboard, WithdrawApprovalRequest,
 };
 
 const HUB_SCHEMA: &str = r#"
@@ -795,6 +795,12 @@ impl AccountDb {
             ));
         }
 
+        let given_since = req
+            .stage_since
+            .as_deref()
+            .map(normalize_stage_since)
+            .transpose()?;
+
         let mut conn = self.open()?;
         let tx = conn.transaction()?;
         let now = now_rfc3339();
@@ -813,9 +819,15 @@ impl AccountDb {
                 .optional()?
         {
             let new_stage = req.stage.unwrap_or(existing.stage);
+            let stage_since = match given_since {
+                Some(since) => since,
+                None if new_stage != existing.stage => now.clone(),
+                None => existing.stage_since.clone(),
+            };
             let changed = existing.company != req.company
                 || existing.title != req.title
                 || existing.stage != new_stage
+                || existing.stage_since != stage_since
                 || existing.source_url != req.source_url
                 || existing.location != req.location
                 || existing.compensation != req.compensation
@@ -829,12 +841,6 @@ impl AccountDb {
                 tx.commit()?;
                 return Ok((existing, UpsertOutcome::Unchanged));
             }
-
-            let stage_since = if new_stage != existing.stage {
-                now.clone()
-            } else {
-                existing.stage_since.clone()
-            };
 
             tx.execute(
                 "UPDATE jobs
@@ -872,7 +878,7 @@ impl AccountDb {
                         new_stage.as_str(),
                         Some("upsert stage update"),
                         actor,
-                        now
+                        stage_since
                     ],
                 )?;
             }
@@ -900,17 +906,18 @@ impl AccountDb {
         }
 
         let id = Uuid::new_v4().to_string();
+        let stage_since = given_since.unwrap_or_else(|| now.clone());
         tx.execute(
             "INSERT INTO jobs (id, external_key, company, title, stage, stage_since, source_url, location,
                                compensation, currency, work_model, score, dossier_path, notes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?6, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
             params![
                 id,
                 req.external_key,
                 req.company,
                 req.title,
                 target_stage.as_str(),
-                now,
+                stage_since,
                 req.source_url,
                 req.location,
                 req.compensation,
@@ -918,7 +925,8 @@ impl AccountDb {
                 req.work_model,
                 req.score,
                 req.dossier_path,
-                req.notes
+                req.notes,
+                now
             ],
         )?;
 
@@ -931,7 +939,7 @@ impl AccountDb {
                 target_stage.as_str(),
                 Some("created"),
                 actor,
-                now
+                stage_since
             ],
         )?;
 
@@ -957,7 +965,7 @@ impl AccountDb {
             company: req.company.clone(),
             title: req.title.clone(),
             stage: target_stage,
-            stage_since: now.clone(),
+            stage_since,
             source_url: req.source_url.clone(),
             location: req.location.clone(),
             compensation: req.compensation.clone(),
@@ -1410,6 +1418,63 @@ impl AccountDb {
         };
         tx.commit()?;
         Ok((updated, outbox))
+    }
+
+    /// Retires a pending approval that no longer needs an answer, e.g. one the user already
+    /// decided on another channel. It only ever ends as `superseded`, so an agent can take its
+    /// own question back but never answer it. Returns whether this call changed the row.
+    pub fn withdraw_approval(
+        &self,
+        id: &str,
+        req: &WithdrawApprovalRequest,
+    ) -> AppResult<(Approval, bool)> {
+        let mut conn = self.open()?;
+        // IMMEDIATE serializes with a decision arriving at the same time: whoever commits
+        // first wins and the other gets a conflict.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT id, job_id, gate, revision_id, revision_number, payload_json, status,
+                        decided_at, decided_by, decision_note, created_at, updated_at
+                 FROM approvals WHERE id = ?1",
+                params![id],
+                row_to_approval,
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound(format!("approval '{id}' not found")))?;
+
+        if existing.revision_id != req.revision_id {
+            return Err(AppError::Conflict(format!(
+                "revision_id mismatch for approval '{id}'"
+            )));
+        }
+        match existing.status {
+            ApprovalStatus::Pending => {}
+            ApprovalStatus::Superseded => return Ok((existing, false)),
+            decided => {
+                return Err(AppError::Conflict(format!(
+                    "approval '{id}' already decided with status '{}'",
+                    decided.as_str()
+                )));
+            }
+        }
+
+        let now = now_rfc3339();
+        // decided_at stays empty: nobody decided it here, and the scoreboard reads it as a
+        // turnaround sample.
+        tx.execute(
+            "UPDATE approvals SET status = 'superseded', decision_note = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'pending'",
+            params![req.reason, now, id],
+        )?;
+        tx.commit()?;
+        let updated = Approval {
+            status: ApprovalStatus::Superseded,
+            decision_note: req.reason.clone(),
+            updated_at: now,
+            ..existing
+        };
+        Ok((updated, true))
     }
 
     pub fn list_schedules(
@@ -2997,6 +3062,15 @@ fn insert_outbox_tx(
         created_at: now.to_string(),
         acked_at: None,
     })
+}
+
+/// Stage dates are compared as text in SQL, so a caller's offset is converted to the same UTC
+/// form the hub writes. A date ahead of the hub's clock counts as now.
+fn normalize_stage_since(raw: &str) -> AppResult<String> {
+    let parsed = DateTime::parse_from_rfc3339(raw.trim())
+        .map_err(|e| AppError::BadRequest(format!("invalid stage_since '{raw}': {e}")))?
+        .with_timezone(&Utc);
+    Ok(parsed.min(Utc::now()).to_rfc3339())
 }
 
 fn normalize_approval_payload(input: Option<Value>) -> Value {

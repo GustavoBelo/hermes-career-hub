@@ -128,7 +128,8 @@ pub enum ApprovalStatus {
     Approved,
     Rejected,
     ChangesRequested,
-    /// A newer revision for the same (job, gate) replaced this one before a decision.
+    /// Retired before a decision: a newer revision for the same (job, gate) replaced it, or the
+    /// agent withdrew it.
     Superseded,
     /// The agent could not carry out the approved action.
     Failed,
@@ -288,6 +289,10 @@ pub struct CreateJobRequest {
     pub company: String,
     pub title: String,
     pub stage: Option<JobStage>,
+    /// When the job really entered `stage` (RFC 3339, defaults to now). An agent mirroring a
+    /// funnel kept elsewhere sets it so time in stage and the weekly scoreboard don't restart
+    /// on the day of the sync.
+    pub stage_since: Option<String>,
     pub source_url: Option<String>,
     pub location: Option<String>,
     pub compensation: Option<String>,
@@ -342,6 +347,16 @@ pub struct CreateApprovalRequest {
     pub revision_id: Option<String>,
     #[serde(alias = "payload")]
     pub payload_json: Option<Value>,
+    /// Queue the approval without interrupting the user, for cards already announced on
+    /// another channel.
+    #[serde(default)]
+    pub silent: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WithdrawApprovalRequest {
+    pub revision_id: String,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

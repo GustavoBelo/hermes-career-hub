@@ -320,6 +320,12 @@ export function ApprovalCard({
           {approval.decision_note ? `: "${approval.decision_note}"` : ""}
         </p>
       )}
+
+      {approval.status === "superseded" && approval.decision_note && (
+        <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
+          Retirada pelo agente: &quot;{approval.decision_note}&quot;
+        </p>
+      )}
     </article>
   );
 }
