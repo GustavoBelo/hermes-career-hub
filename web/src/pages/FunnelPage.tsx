@@ -43,7 +43,7 @@ function JobCard({
         </div>
         {job.score !== null && (
           <span className="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-            ATS {Math.round(job.score)}
+            Nota {Math.round(job.score)}
           </span>
         )}
       </div>

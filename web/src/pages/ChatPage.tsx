@@ -464,7 +464,7 @@ export function ChatPage({
                   {selectedJob ? (
                     <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                       {JOB_STAGE_META[selectedJob.stage].label}
-                      {selectedJob.score !== null ? ` · ATS ${Math.round(selectedJob.score)}` : ""}
+                      {selectedJob.score !== null ? ` · Nota ${Math.round(selectedJob.score)}` : ""}
                     </p>
                   ) : (
                     <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
