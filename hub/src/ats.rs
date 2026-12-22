@@ -10,6 +10,7 @@ use crate::error::{AppError, AppResult};
 
 pub const DEFAULT_MAX_PDF_BYTES: usize = 10 * 1024 * 1024;
 pub const DEFAULT_PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(5);
+const PDF_RENDER_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateWeights {
@@ -134,21 +135,7 @@ pub async fn extract_pdf_text_with_bin(
             max_bytes
         )));
     }
-    if !pdf_bytes.starts_with(b"%PDF-") {
-        return Err(AppError::BadRequest(
-            "invalid PDF file: missing %PDF- header".to_string(),
-        ));
-    }
-
-    let mut tmp = tempfile::Builder::new()
-        .prefix("career-hub-ats-")
-        .suffix(".pdf")
-        .tempfile()
-        .map_err(|e| AppError::Internal(format!("failed to create temp PDF file: {e}")))?;
-    tmp.write_all(pdf_bytes)
-        .map_err(|e| AppError::Internal(format!("failed to write temp PDF file: {e}")))?;
-    tmp.flush()
-        .map_err(|e| AppError::Internal(format!("failed to flush temp PDF file: {e}")))?;
+    let tmp = write_temp_pdf(pdf_bytes)?;
 
     let mut cmd = Command::new(pdftotext_bin);
     cmd.arg("-layout")
@@ -183,6 +170,53 @@ pub async fn extract_pdf_text_with_bin(
 
     let raw_text = String::from_utf8_lossy(&output.stdout).into_owned();
     Ok(build_extraction_metrics(&raw_text, "pdf"))
+}
+
+fn write_temp_pdf(pdf_bytes: &[u8]) -> AppResult<tempfile::NamedTempFile> {
+    if !pdf_bytes.starts_with(b"%PDF-") {
+        return Err(AppError::BadRequest(
+            "invalid PDF file: missing %PDF- header".to_string(),
+        ));
+    }
+
+    let mut tmp = tempfile::Builder::new()
+        .prefix("career-hub-ats-")
+        .suffix(".pdf")
+        .tempfile()
+        .map_err(|e| AppError::Internal(format!("failed to create temp PDF file: {e}")))?;
+    tmp.write_all(pdf_bytes)
+        .map_err(|e| AppError::Internal(format!("failed to write temp PDF file: {e}")))?;
+    tmp.flush()
+        .map_err(|e| AppError::Internal(format!("failed to flush temp PDF file: {e}")))?;
+
+    Ok(tmp)
+}
+
+/// Renders one page as PNG, or `None` past the last one. Uses `pdftoppm`, from the same poppler
+/// package as `pdftotext`: a phone shows only the first page of an embedded PDF, and an installed PWA
+/// has no way back from one opened by itself.
+pub async fn render_pdf_page(pdf_bytes: &[u8], page: u32) -> AppResult<Option<Vec<u8>>> {
+    let tmp = write_temp_pdf(pdf_bytes)?;
+    let page = page.to_string();
+    let render = Command::new("pdftoppm")
+        .args(["-png", "-r", "130", "-f", &page, "-l", &page])
+        .arg(tmp.path())
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(PDF_RENDER_TIMEOUT, render)
+        .await
+        .map_err(|_| AppError::Internal("pdftoppm timed out".to_string()))?
+        .map_err(|e| AppError::Internal(format!("failed to run pdftoppm: {e}")))?;
+    match output.status.code() {
+        Some(0) if !output.stdout.is_empty() => Ok(Some(output.stdout)),
+        // Poppler's exit code for a page range outside the document.
+        Some(99) => Ok(None),
+        _ => Err(AppError::Internal(format!(
+            "pdftoppm could not render the page: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
 }
 
 pub fn build_extraction_metrics(raw_text: &str, source_format: &str) -> PdfExtraction {

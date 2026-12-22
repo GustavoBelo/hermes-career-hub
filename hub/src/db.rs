@@ -1155,6 +1155,20 @@ impl AccountDb {
         Ok((updated, outbox))
     }
 
+    pub fn get_approval(&self, id: &str) -> AppResult<Option<Approval>> {
+        let conn = self.open()?;
+        let found = conn
+            .query_row(
+                "SELECT id, job_id, gate, revision_id, revision_number, payload_json, status,
+                        decided_at, decided_by, decision_note, created_at, updated_at
+                 FROM approvals WHERE id = ?1",
+                params![id],
+                row_to_approval,
+            )
+            .optional()?;
+        Ok(found)
+    }
+
     pub fn list_approvals(
         &self,
         status: Option<ApprovalStatus>,
@@ -2181,6 +2195,23 @@ impl AccountDb {
         )?;
 
         let outbox = if emit_user_outbox {
+            // The agent sees one conversation, not the app around it: say which job it is about.
+            let job = match thread.job_id.as_deref() {
+                Some(job_id) => tx
+                    .query_row(
+                        "SELECT external_key, company, title FROM jobs WHERE id = ?1",
+                        params![job_id],
+                        |r| {
+                            Ok(json!({
+                                "external_key": r.get::<_, Option<String>>(0)?,
+                                "company": r.get::<_, String>(1)?,
+                                "title": r.get::<_, String>(2)?,
+                            }))
+                        },
+                    )
+                    .optional()?,
+                None => None,
+            };
             let ev = insert_outbox_tx(
                 &tx,
                 "chat.user_message",
@@ -2192,6 +2223,7 @@ impl AccountDb {
                     "thread_slug": thread.slug,
                     "thread_kind": thread.kind,
                     "job_id": thread.job_id,
+                    "job": job,
                     "sender_actor": sender_actor,
                     "content": content,
                     "content_type": content_type,

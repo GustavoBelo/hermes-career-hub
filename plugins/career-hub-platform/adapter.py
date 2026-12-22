@@ -765,12 +765,18 @@ class CareerHubGatewayAdapter(_GatewayAdapterBase):
                 LOGGER.warning("Failed to ack duplicate event %s: %s", event_id, exc)
             return False
 
+        # Without the topic, a reply in a job's chat ("yes to 1, 70k") says nothing about which job it is.
+        job = payload.get("job")
+        topic = None
+        if isinstance(job, dict):
+            topic = f"Job {job.get('company')} · {job.get('title')} (key: {job.get('external_key')})"
         source = self.build_source(
             chat_id=thread_id,
             chat_name=thread_id,
             chat_type="dm",
             user_id=user_id,
             user_name=user_id,
+            chat_topic=topic,
         )
         event = _build_hermes_message_event(
             text=content,

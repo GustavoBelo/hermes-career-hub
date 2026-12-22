@@ -243,3 +243,93 @@ async fn dossier_reader_enforces_confinement_denylist_and_symlink_safety() {
         );
     }
 }
+
+#[tokio::test]
+async fn approval_files_open_only_what_the_card_lists_and_was_hashed() {
+    let h = TestHarness::new();
+    let tokens: Vec<String> = ["alice", "bob"]
+        .iter()
+        .map(|account| {
+            let tok = generate_secret_token("cht_");
+            h.state
+                .hub_db
+                .create_agent_token(&sha256_hex(&tok), account, "career-agent")
+                .unwrap();
+            tok
+        })
+        .collect();
+    let app = build_router(h.state.clone());
+    let call = |tok: &str, method: Method, uri: String, body: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+
+    let pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+               2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+               3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n\
+               trailer<</Root 1 0 R>>\n%%EOF\n";
+    let cv = h.alice_repo.join("cv.pdf");
+    std::fs::write(&cv, pdf).unwrap();
+    std::fs::write(h.alice_repo.join("candidato.yaml"), "name: sensitive\n").unwrap();
+    std::fs::write(h.root.join("outside.pdf"), pdf).unwrap();
+    let listed =
+        |path: &std::path::Path| json!({"name": "f", "path": path, "sha256": sha256_hex(pdf)});
+
+    let job = call(
+        &tokens[0],
+        Method::POST,
+        "/api/v1/jobs".into(),
+        json!({"company": "Northwind", "title": "Staff Engineer"}),
+    );
+    let job_id = body_json(job.await.unwrap()).await["job"]["id"].clone();
+    let files = json!([
+        listed(&cv),
+        listed(&h.root.join("outside.pdf")),
+        listed(&h.alice_repo.join("candidato.yaml")),
+    ]);
+    let approval = call(
+        &tokens[0],
+        Method::POST,
+        "/api/v1/approvals".into(),
+        json!({"job_id": job_id, "gate": "submit", "revision_id": "r1", "payload_json": {"files": files}}),
+    );
+    let approval = body_json(approval.await.unwrap()).await["approval"].clone();
+    let get = |tok: &str, rest: &str| {
+        let id = approval["id"].as_str().unwrap();
+        call(
+            tok,
+            Method::GET,
+            format!("/api/v1/approvals/{id}/files/{rest}"),
+            json!({}),
+        )
+    };
+
+    let resp = get(&tokens[0], "0").await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/pdf");
+    assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let resp = get(&tokens[0], "0?page=1").await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+
+    for (tok, rest, status) in [
+        (&tokens[0], "0?page=2", StatusCode::NOT_FOUND),
+        (&tokens[0], "1", StatusCode::FORBIDDEN),
+        (&tokens[0], "2", StatusCode::FORBIDDEN),
+        (&tokens[0], "9", StatusCode::NOT_FOUND),
+        (&tokens[1], "0", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(get(tok, rest).await.unwrap().status(), status, "{rest}");
+    }
+
+    std::fs::write(&cv, format!("{pdf}%")).unwrap();
+    let resp = get(&tokens[0], "0?page=1").await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}

@@ -462,6 +462,11 @@ class CareerHubPlatformTest(unittest.TestCase):
         fake_base.SendResult = FakeSendResult  # type: ignore[attr-defined]
 
         self.state.inbox_events = [_sample_inbox_event("evt-gw-1", "msg-gw-1", "Ping gateway")]
+        self.state.inbox_events[0]["payload_json"]["job"] = {
+            "external_key": "jobs/northwind.md",
+            "company": "Northwind",
+            "title": "Engineer",
+        }
         pconfig = types.SimpleNamespace(
             extra={
                 "CAREER_HUB_URL": self.base_url,
@@ -484,6 +489,9 @@ class CareerHubPlatformTest(unittest.TestCase):
             connected = await adapter.connect()
             self.assertTrue(connected)
             await asyncio.wait_for(got_event.wait(), timeout=2.0)
+            self.assertEqual(
+                received[0].source["chat_topic"], "Job Northwind · Engineer (key: jobs/northwind.md)"
+            )
             # Wait briefly for ack after handle_message finishes.
             for _ in range(50):
                 if "evt-gw-1" in self.state.acks:

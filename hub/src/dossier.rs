@@ -6,6 +6,7 @@ use crate::config::{AccountConfig, BASELINE_BLOCKED_FILES};
 use crate::error::{AppError, AppResult};
 
 const MAX_DOSSIER_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct DossierFile {
@@ -27,6 +28,76 @@ pub fn read_dossier_confined(
     rel_path: &str,
     anchor: Option<&str>,
 ) -> AppResult<DossierFile> {
+    let (canonical_root, canonical_target) = resolve_confined(account, rel_path)?;
+    let canonical_rel = canonical_target
+        .strip_prefix(&canonical_root)
+        .map_err(|_| AppError::Forbidden("path escapes account repo_root".to_string()))?;
+
+    if let Some(anchor) = anchor {
+        validate_relative_input(anchor)?;
+        let anchor_dir = Path::new(anchor)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty());
+        let allowed = match anchor_dir {
+            Some(dir) => {
+                let canonical_dir = std::fs::canonicalize(canonical_root.join(dir))
+                    .map_err(|_| AppError::NotFound("dossier directory not found".to_string()))?;
+                canonical_target.starts_with(&canonical_dir)
+            }
+            None => std::fs::canonicalize(canonical_root.join(anchor))
+                .is_ok_and(|exact| exact == canonical_target),
+        };
+        if !allowed {
+            return Err(AppError::Forbidden(
+                "file is outside the job's dossier directory".to_string(),
+            ));
+        }
+    }
+
+    let raw = read_regular_file(&canonical_target, MAX_DOSSIER_BYTES)?;
+    let content = String::from_utf8(raw)
+        .map_err(|_| AppError::BadRequest("dossier file is not valid UTF-8".to_string()))?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(content.as_bytes());
+    let sha256 = hex::encode(hasher.finalize());
+    let bytes = content.len();
+
+    Ok(DossierFile {
+        canonical_rel_path: path_to_posix(canonical_rel),
+        content,
+        sha256,
+        bytes,
+    })
+}
+
+/// Reads a file an agent listed in an approval, for the person deciding it. Agents list absolute
+/// paths, so one under repo_root counts as relative to it. A file that changed since it was hashed is
+/// refused: what is on screen must be what gets approved.
+pub fn read_artifact(
+    account: &AccountConfig,
+    path: &str,
+    expected_sha256: Option<&str>,
+) -> AppResult<Vec<u8>> {
+    let rel_path = account
+        .repo_root
+        .as_deref()
+        .and_then(|root| Path::new(path).strip_prefix(root).ok())
+        .and_then(Path::to_str)
+        .unwrap_or(path);
+    let (_, target) = resolve_confined(account, rel_path)?;
+    let bytes = read_regular_file(&target, MAX_ARTIFACT_BYTES)?;
+    if expected_sha256.is_some_and(|sha| sha != hex::encode(Sha256::digest(&bytes))) {
+        return Err(AppError::Conflict(
+            "the file changed after this approval was created".to_string(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Resolves a path written by an agent into `(root, file)`, refusing whatever leaves the account's
+/// repo_root or matches its denylist.
+fn resolve_confined(account: &AccountConfig, rel_path: &str) -> AppResult<(PathBuf, PathBuf)> {
     let repo_root = account.repo_root.as_ref().ok_or_else(|| {
         AppError::NotFound("repo_root is not configured for this account".to_string())
     })?;
@@ -68,56 +139,23 @@ pub fn read_dossier_confined(
         ));
     }
 
-    if let Some(anchor) = anchor {
-        validate_relative_input(anchor)?;
-        let anchor_dir = Path::new(anchor)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty());
-        let allowed = match anchor_dir {
-            Some(dir) => {
-                let canonical_dir = std::fs::canonicalize(canonical_root.join(dir))
-                    .map_err(|_| AppError::NotFound("dossier directory not found".to_string()))?;
-                canonical_target.starts_with(&canonical_dir)
-            }
-            None => std::fs::canonicalize(canonical_root.join(anchor))
-                .is_ok_and(|exact| exact == canonical_target),
-        };
-        if !allowed {
-            return Err(AppError::Forbidden(
-                "file is outside the job's dossier directory".to_string(),
-            ));
-        }
-    }
+    Ok((canonical_root, canonical_target))
+}
 
-    let metadata = std::fs::metadata(&canonical_target)
+fn read_regular_file(path: &Path, max_bytes: u64) -> AppResult<Vec<u8>> {
+    let metadata = std::fs::metadata(path)
         .map_err(|_| AppError::NotFound("dossier file not found".to_string()))?;
     if !metadata.is_file() {
         return Err(AppError::BadRequest(
             "dossier path must refer to a regular file".to_string(),
         ));
     }
-    if metadata.len() > MAX_DOSSIER_BYTES {
+    if metadata.len() > max_bytes {
         return Err(AppError::BadRequest(
             "dossier file exceeds maximum size limit".to_string(),
         ));
     }
-
-    let raw = std::fs::read(&canonical_target)
-        .map_err(|e| AppError::Internal(format!("failed to read dossier file: {e}")))?;
-    let content = String::from_utf8(raw)
-        .map_err(|_| AppError::BadRequest("dossier file is not valid UTF-8".to_string()))?;
-
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    let sha256 = hex::encode(hasher.finalize());
-    let bytes = content.len();
-
-    Ok(DossierFile {
-        canonical_rel_path: path_to_posix(canonical_rel),
-        content,
-        sha256,
-        bytes,
-    })
+    std::fs::read(path).map_err(|e| AppError::Internal(format!("failed to read dossier file: {e}")))
 }
 
 fn validate_relative_input(rel_path: &str) -> AppResult<()> {

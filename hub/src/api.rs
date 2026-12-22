@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -21,14 +21,14 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::ats::{
     DEFAULT_MAX_PDF_BYTES, DEFAULT_PDFTOTEXT_TIMEOUT, analyze_resume, build_extraction_metrics,
-    extract_pdf_text, validate_rewrite_guardrail,
+    extract_pdf_text, render_pdf_page, validate_rewrite_guardrail,
 };
 use crate::auth::{
     Caller, CallerKind, ClientIp, build_clear_session_cookie, build_session_cookie,
     extract_session_cookie, generate_secret_token, sha256_hex, verify_password,
 };
 use crate::db::UpsertOutcome;
-use crate::dossier::read_dossier_confined;
+use crate::dossier::{read_artifact, read_dossier_confined};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     ApprovalGate, ApprovalStatus, AtsAnalyzeJsonRequest, AtsGuardrailRequest,
@@ -72,6 +72,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/jobs/{id}/stage", post(move_job_stage))
         .route("/jobs/{id}/dossier", get(get_job_dossier))
         .route("/approvals", get(list_approvals).post(create_approval))
+        .route("/approvals/{id}/files/{index}", get(get_approval_file))
         .route("/approvals/{id}/decide", post(decide_approval))
         .route("/approvals/{id}/withdraw", post(withdraw_approval))
         .route("/schedules", get(list_schedules).post(create_schedule))
@@ -440,6 +441,57 @@ async fn get_job_dossier(
         sha256: file.sha256,
         bytes: file.bytes,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ApprovalFileQuery {
+    page: Option<u32>,
+}
+
+/// One file of the package under approval, so nobody has to approve it blind. `?page=N` returns that
+/// page of a PDF as an image.
+async fn get_approval_file(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((id, index)): Path<(String, usize)>,
+    Query(query): Query<ApprovalFileQuery>,
+) -> AppResult<Response> {
+    let approval = state
+        .account_db(&caller.account_id)?
+        .get_approval(&id)?
+        .ok_or_else(|| AppError::NotFound(format!("approval '{id}' not found")))?;
+    let account = state
+        .config
+        .account(&caller.account_id)
+        .ok_or_else(|| AppError::Forbidden("account not configured".to_string()))?;
+    let file = &approval.payload_json["files"][index];
+    let path = file["path"]
+        .as_str()
+        .ok_or_else(|| AppError::NotFound("file not listed in this approval".to_string()))?;
+
+    let bytes = read_artifact(account, path, file["sha256"].as_str())?;
+    let extension = path.rsplit('.').next().unwrap_or_default();
+    let (content_type, body) = match (extension.to_ascii_lowercase().as_str(), query.page) {
+        ("pdf", Some(page)) => {
+            let image = render_pdf_page(&bytes, page).await?;
+            let image =
+                image.ok_or_else(|| AppError::NotFound(format!("the file has no page {page}")))?;
+            ("image/png", image)
+        }
+        ("pdf", None) => ("application/pdf", bytes),
+        ("png", _) => ("image/png", bytes),
+        ("jpg" | "jpeg", _) => ("image/jpeg", bytes),
+        ("webp", _) => ("image/webp", bytes),
+        ("md" | "txt", _) => ("text/plain; charset=utf-8", bytes),
+        // Never a type a browser would run as a page of the hub.
+        _ => ("application/octet-stream", bytes),
+    };
+    let headers = [
+        (CONTENT_TYPE, content_type),
+        (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (CACHE_CONTROL, "no-store"),
+    ];
+    Ok((headers, body).into_response())
 }
 
 #[derive(Debug, Deserialize)]

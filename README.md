@@ -142,7 +142,7 @@ and is authenticated by a user session cookie or an account-scoped agent token.
 | Auth & sessions | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` (caller, account, agent profile, approval mode and account features), `GET /auth/sessions`, `DELETE /auth/sessions/{id}` |
 | Jobs & dossiers | `GET\|POST /jobs`, `GET\|PUT\|DELETE /jobs/{id}`, `POST /jobs/{id}/stage`, `GET /jobs/{id}/dossier` |
 | Dashboard | `GET /dashboard/summary`, `GET /scoreboard/weekly` |
-| Approvals, schedules & outbox | `GET\|POST /approvals`, `POST /approvals/{id}/decide`, `GET\|POST /schedules`, `POST /schedules/{id}/status`, `GET /outbox`, `POST /outbox/{id}/ack` |
+| Approvals, schedules & outbox | `GET\|POST /approvals`, `POST /approvals/{id}/decide`, `POST /approvals/{id}/withdraw`, `GET /approvals/{id}/files/{n}`, `GET\|POST /schedules`, `POST /schedules/{id}/status`, `GET /outbox`, `POST /outbox/{id}/ack` |
 | Chat | `GET\|POST /chat/threads`, `GET /chat/threads/{id}`, `GET\|POST /chat/threads/{id}/messages`, `POST /chat/threads/{id}/read`, `GET /chat/search`, `GET /chat/stream` (SSE) |
 | Platform plugin | `POST /platform/outbound` (alias `POST /chat/agent-reply`), `GET /platform/inbox`, `POST /platform/inbox/{id}/ack`, `GET /platform/stream` (SSE) |
 | Web Push | `GET /push/vapid-public-key`, `GET\|POST /push/subscriptions`, `DELETE /push/subscriptions/{id}`, `GET /notifications/status` |

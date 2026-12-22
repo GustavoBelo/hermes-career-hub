@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDateTimeBr,
 } from "../lib/format";
+import { ApprovalFileModal } from "./ApprovalFileModal";
 
 interface ApprovalCardProps {
   approval: Approval;
@@ -15,6 +16,8 @@ interface ApprovalCardProps {
   onDecide: (approval: Approval, decision: ApprovalDecision, note?: string) => Promise<void>;
   onCreateRevision: (approval: Approval, updatedPayload: ApprovalPayload) => Promise<void>;
 }
+
+const PREVIEWABLE = /\.(pdf|png|jpe?g|webp|md|txt)$/i;
 
 function shortSha(raw?: string): string {
   if (!raw) return "sem-hash";
@@ -33,6 +36,7 @@ export function ApprovalCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [decisionNote, setDecisionNote] = useState("");
+  const [openFile, setOpenFile] = useState<number | null>(null);
 
   const payload = approval.payload_json ?? {};
   // The hub always normalizes payloads with an (often empty) `letter`, so an empty
@@ -150,7 +154,17 @@ export function ApprovalCard({
               >
                 <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
                   <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                  <span className="truncate">{f.name}</span>
+                  {f.path && PREVIEWABLE.test(f.name) ? (
+                    <button
+                      type="button"
+                      onClick={() => setOpenFile(idx)}
+                      className="truncate py-1 text-sky-700 underline underline-offset-2 dark:text-sky-300"
+                    >
+                      {f.name}
+                    </button>
+                  ) : (
+                    <span className="truncate">{f.name}</span>
+                  )}
                 </span>
                 <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   {shortSha(f.sha256)}
@@ -160,6 +174,15 @@ export function ApprovalCard({
             ))}
           </ul>
         </div>
+      )}
+
+      {openFile !== null && files[openFile] && (
+        <ApprovalFileModal
+          approvalId={approval.id}
+          index={openFile}
+          name={files[openFile].name}
+          onClose={() => setOpenFile(null)}
+        />
       )}
 
       {editing && isPending && (

@@ -11,7 +11,7 @@ use tower::ServiceExt;
 use career_hub::api::build_router;
 use career_hub::auth::{generate_secret_token, hash_password, sha256_hex};
 
-use crate::common::{TestHarness, body_json, extract_cookie_pair};
+use crate::common::{TestHarness, body_json, extract_cookie_pair, user_session_cookie};
 
 async fn login_cookie(app: &axum::Router, username: &str, password: &str) -> String {
     let resp = app
@@ -401,4 +401,68 @@ async fn chat_sse_streams_live_agent_replies() {
     );
 
     server.abort();
+}
+
+#[tokio::test]
+async fn a_message_in_a_job_chat_tells_the_agent_which_job() {
+    let h = TestHarness::new();
+    let tok = generate_secret_token("cht_");
+    h.state
+        .hub_db
+        .create_agent_token(&sha256_hex(&tok), "alice", "career-agent")
+        .unwrap();
+    let app = build_router(h.state.clone());
+    let cookie = user_session_cookie(&h, &app, "alice", "alice").await;
+    let call = |method: Method, uri: String, body: serde_json::Value, as_user: bool| {
+        let auth = if as_user {
+            (header::COOKIE, cookie.clone())
+        } else {
+            (header::AUTHORIZATION, format!("Bearer {tok}"))
+        };
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(auth.0, auth.1)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+
+    let job =
+        json!({"company": "Northwind", "title": "Engineer", "external_key": "jobs/northwind.md"});
+    let resp = call(Method::POST, "/api/v1/jobs".into(), job.clone(), false).await;
+    let job_id = body_json(resp.unwrap()).await["job"]["id"].clone();
+    let question = json!({"job_id": job_id, "content": "Expected salary?"});
+    let resp = call(
+        Method::POST,
+        "/api/v1/platform/outbound".into(),
+        question,
+        false,
+    )
+    .await;
+    assert!(resp.unwrap().status().is_success());
+
+    let resp = call(Method::GET, "/api/v1/chat/threads".into(), json!({}), true).await;
+    let threads = body_json(resp.unwrap()).await["threads"].clone();
+    let threads = threads.as_array().unwrap();
+    let thread = threads.iter().find(|t| t["job_id"] == job_id).unwrap();
+    let uri = format!(
+        "/api/v1/chat/threads/{}/messages",
+        thread["id"].as_str().unwrap()
+    );
+    let resp = call(Method::POST, uri, json!({"content": "70k"}), true).await;
+    assert!(resp.unwrap().status().is_success());
+
+    let resp = call(
+        Method::GET,
+        "/api/v1/platform/inbox".into(),
+        json!({}),
+        false,
+    )
+    .await;
+    let inbox = body_json(resp.unwrap()).await;
+    assert_eq!(inbox["events"][0]["payload_json"]["content"], "70k");
+    assert_eq!(inbox["events"][0]["payload_json"]["job"], job);
 }

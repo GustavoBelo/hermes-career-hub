@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApprovalCard } from "./ApprovalCard";
+import { apiClient } from "../api";
 import type { Approval, Job } from "../api/types";
 
 const sampleJob: Job = {
@@ -117,5 +118,33 @@ describe("ApprovalCard Gate 2 2-tap confirmation & inline revision", () => {
         parent_revision_id: "rev_9c4e21ab8f01",
       }),
     );
+  });
+
+  it("opens a package PDF inside the app, page by page until the last one", async () => {
+    URL.createObjectURL = vi.fn(() => `blob:${Math.random()}`);
+    URL.revokeObjectURL = vi.fn();
+    const page = new Blob(["x"], { type: "image/png" });
+    const getFile = vi
+      .spyOn(apiClient, "getApprovalFile")
+      .mockImplementation(async (_id, _index, n) => (n && n > 2 ? null : page));
+    const files = [{ name: "tela.png" }, { name: "cv.pdf", path: "/repo/cv.pdf" }];
+    render(
+      <ApprovalCard
+        approval={{ ...gate2Approval, payload_json: { files } }}
+        job={sampleJob}
+        onDecide={vi.fn()}
+        onCreateRevision={vi.fn()}
+      />,
+    );
+
+    // Without a path there is nothing to fetch, so it stays plain text.
+    expect(screen.queryByRole("button", { name: "tela.png" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "cv.pdf" }));
+
+    expect(await screen.findByText("Fim do arquivo · 2 páginas")).toBeInTheDocument();
+    expect(screen.getAllByRole("img")).toHaveLength(2);
+    expect(getFile).toHaveBeenLastCalledWith("apr_gate2", 1, 3);
+    await userEvent.click(screen.getByRole("button", { name: "Fechar arquivo" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

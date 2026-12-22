@@ -57,6 +57,20 @@ export interface ApiClientOptions {
 
 const DEFAULT_BASE_URL = "/api/v1";
 
+async function toApiError(res: Response): Promise<ApiError> {
+  let message = `HTTP ${res.status}`;
+  let code: string | undefined;
+  try {
+    const body = (await res.json()) as { error?: string; message?: string; code?: string };
+    message = body.error || body.message || message;
+    code = body.code;
+  } catch {
+    const text = await res.text().catch(() => "");
+    if (text) message = text.slice(0, 200);
+  }
+  return new ApiError(res.status, message, code);
+}
+
 export class HubApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -97,19 +111,7 @@ export class HubApiClient {
       credentials: "include",
     });
 
-    if (!res.ok) {
-      let message = `HTTP ${res.status}`;
-      let code: string | undefined;
-      try {
-        const body = (await res.json()) as { error?: string; message?: string; code?: string };
-        message = body.error || body.message || message;
-        code = body.code;
-      } catch {
-        const text = await res.text().catch(() => "");
-        if (text) message = text.slice(0, 200);
-      }
-      throw new ApiError(res.status, message, code);
-    }
+    if (!res.ok) throw await toApiError(res);
 
     if (res.status === 204) {
       return undefined as T;
@@ -199,6 +201,15 @@ export class HubApiClient {
   }
 
   // --- Approvals ---
+
+  /** A file of the package; `page` asks for that page of a PDF as an image, `null` past the last one. */
+  async getApprovalFile(approvalId: string, index: number, page?: number): Promise<Blob | null> {
+    const path = `/approvals/${encodeURIComponent(approvalId)}/files/${index}`;
+    const res = await this.fetchImpl(this.url(path, { page }), { credentials: "include" });
+    if (res.status === 404 && page !== undefined && page > 1) return null;
+    if (!res.ok) throw await toApiError(res);
+    return res.blob();
+  }
 
   async listApprovals(filters?: {
     status?: ApprovalStatus;
