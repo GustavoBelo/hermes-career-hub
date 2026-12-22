@@ -95,7 +95,8 @@ export function ApprovalCard({
 
   return (
     <article
-      className={`rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 ${
+      // A long link in the text must wrap, or it makes the whole card wider than a phone.
+      className={`rounded-2xl border border-slate-200 bg-white wrap-anywhere shadow-sm dark:border-slate-800 dark:bg-slate-900 ${
         compact ? "p-3" : "p-4"
       }`}
       aria-label={`Aprovação Rev. ${approval.revision_number}`}
