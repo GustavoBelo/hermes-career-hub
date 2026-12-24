@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileText, X } from "lucide-react";
+import { Download, FileText, X } from "lucide-react";
 import { apiClient } from "../api";
 
 interface ApprovalFileModalProps {
@@ -14,9 +14,31 @@ export function ApprovalFileModal({ approvalId, index, name, onClose }: Approval
   const [images, setImages] = useState<string[]>([]);
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actualSize, setActualSize] = useState(false);
   const isPdf = /\.pdf$/i.test(name);
+
+  const downloadFile = async () => {
+    setDownloading(true);
+    setError(null);
+    try {
+      const blob = await apiClient.getApprovalFile(approvalId, index);
+      if (!blob) return;
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(href), 1_000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível baixar o arquivo.");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -69,6 +91,15 @@ export function ApprovalFileModal({ approvalId, index, name, onClose }: Approval
             <h2 className="truncate text-sm font-semibold">{name}</h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => void downloadFile()}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloading ? "Baixando…" : "Baixar"}
+            </button>
             {images.length > 0 && (
               <button
                 type="button"

@@ -53,11 +53,17 @@ pub fn approval_prompt(
     job: Option<&Job>,
     approval_mode: ApprovalMode,
 ) -> (String, String) {
-    let title = match (approval_mode, approval.gate) {
-        (ApprovalMode::CurationOnly, ApprovalGate::Prepare) => "Nova vaga para avaliar",
-        (_, ApprovalGate::Prepare) => "Preparar o pacote?",
-        (_, ApprovalGate::Submit) => "Enviar a candidatura?",
-        (_, ApprovalGate::Message) => "Aprovar a mensagem?",
+    let is_cv_ready = approval
+        .payload_json
+        .get("kind")
+        .and_then(|v| v.as_str())
+        == Some("cv_ready");
+    let title = match (approval_mode, approval.gate, is_cv_ready) {
+        (ApprovalMode::CurationOnly, ApprovalGate::Prepare, true) => "Currículo ATS pronto",
+        (ApprovalMode::CurationOnly, ApprovalGate::Prepare, false) => "Nova vaga para avaliar",
+        (_, ApprovalGate::Prepare, _) => "Preparar o pacote?",
+        (_, ApprovalGate::Submit, _) => "Enviar a candidatura?",
+        (_, ApprovalGate::Message, _) => "Aprovar a mensagem?",
     };
     let mut body = match job {
         Some(job) => format!("{} · {}", job.company, job.title),
@@ -526,4 +532,34 @@ fn build_deep_link(public_url: Option<&str>, path: &str) -> String {
     let clean_base = base.trim_end_matches('/');
     let clean_path = path.trim_start_matches('/');
     format!("{clean_base}/{clean_path}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ApprovalStatus;
+
+    #[test]
+    fn approval_prompt_distinguishes_curation_and_cv_ready() {
+        let mut ap = Approval {
+            id: "a1".into(),
+            job_id: "j1".into(),
+            gate: ApprovalGate::Prepare,
+            revision_id: "r1".into(),
+            revision_number: 1,
+            payload_json: json!({ "summary": "Nova vaga" }),
+            status: ApprovalStatus::Pending,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+            created_at: "2026-12-24T10:00:00Z".into(),
+            updated_at: "2026-12-24T10:00:00Z".into(),
+        };
+        let (title, _) = approval_prompt(&ap, None, ApprovalMode::CurationOnly);
+        assert_eq!(title, "Nova vaga para avaliar");
+
+        ap.payload_json = json!({ "kind": "cv_ready", "summary": "CV pronto" });
+        let (title_cv, _) = approval_prompt(&ap, None, ApprovalMode::CurationOnly);
+        assert_eq!(title_cv, "Currículo ATS pronto");
+    }
 }

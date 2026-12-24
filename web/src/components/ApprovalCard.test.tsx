@@ -212,4 +212,68 @@ describe("ApprovalCard curation_only mode (Julia)", () => {
     await user.click(screen.getByRole("button", { name: /Não é para mim/i }));
     expect(onDecide).toHaveBeenLastCalledWith(curationApproval, "rejected", "Longe / presencial");
   });
+
+  it("renders a CV-ready curation card with preview/download and without repeating Tenho interesse", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:cv-download");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      const user = userEvent.setup();
+      const onMarkApplied = vi.fn().mockResolvedValue(undefined);
+      const pdfBlob = new Blob(["%PDF-1.4"], { type: "application/pdf" });
+      const imgBlob = new Blob(["png"], { type: "image/png" });
+      const getFile = vi
+        .spyOn(apiClient, "getApprovalFile")
+        .mockImplementation(async (_id, _index, page) =>
+          page === undefined ? pdfBlob : page === 1 ? imgBlob : null,
+        );
+
+      const cvApproval: Approval = {
+        ...curationApproval,
+        id: "apr_cur_cv",
+        revision_id: "kate-cv-granado",
+        revision_number: 2,
+        payload_json: {
+          kind: "cv_ready",
+          summary: "CV ATS adaptado destacando parcerias e eventos.",
+          files: [
+            {
+              name: "cv-julia-millan-granado.pdf",
+              path: "vagas/gupy-13021210/cv-julia-millan-granado.pdf",
+              sha256: "1234567890abcdef",
+              bytes: 42_000,
+            },
+          ],
+          authored_by: "agent",
+        },
+      };
+
+      render(
+        <ApprovalCard
+          approval={cvApproval}
+          job={curationJob}
+          approvalMode="curation_only"
+          onDecide={vi.fn()}
+          onCreateRevision={vi.fn()}
+          onMarkApplied={onMarkApplied}
+        />,
+      );
+
+      expect(screen.getByText("CV ATS pronto")).toBeInTheDocument();
+      expect(screen.getByText("Pronto para envio")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Tenho interesse/i })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "cv-julia-millan-granado.pdf" }));
+      expect(await screen.findByText("Fim do arquivo · 1 página")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /Baixar/i }));
+      expect(getFile).toHaveBeenCalledWith("apr_cur_cv", 0);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: "Fechar arquivo" }));
+
+      await user.click(screen.getByRole("button", { name: /Já me candidatei/i }));
+      expect(onMarkApplied).toHaveBeenCalledWith(cvApproval, undefined);
+    } finally {
+      clickSpy.mockRestore();
+    }
+  });
 });
