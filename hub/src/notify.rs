@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, NaiveTime, Utc};
 use serde_json::json;
 
-use crate::config::{AccountConfig, Config, IntegrationsConfig};
+use crate::config::{AccountConfig, ApprovalMode, Config, IntegrationsConfig};
 use crate::db::AccountDb;
 use crate::models::{Approval, ApprovalGate, Job, OutboxEvent, PushSubscription};
 use crate::push::{PushSendOutcome, VapidKeyPair, send_web_push};
@@ -48,11 +48,16 @@ pub fn is_priority_event(event_type: &str) -> bool {
 
 /// Title and body of an approval notification. On a locked phone this is all the user gets to
 /// decide whether to open the app, so it names the job instead of carrying ids.
-pub fn approval_prompt(approval: &Approval, job: Option<&Job>) -> (String, String) {
-    let title = match approval.gate {
-        ApprovalGate::Prepare => "Preparar o pacote?",
-        ApprovalGate::Submit => "Enviar a candidatura?",
-        ApprovalGate::Message => "Aprovar a mensagem?",
+pub fn approval_prompt(
+    approval: &Approval,
+    job: Option<&Job>,
+    approval_mode: ApprovalMode,
+) -> (String, String) {
+    let title = match (approval_mode, approval.gate) {
+        (ApprovalMode::CurationOnly, ApprovalGate::Prepare) => "Nova vaga para avaliar",
+        (_, ApprovalGate::Prepare) => "Preparar o pacote?",
+        (_, ApprovalGate::Submit) => "Enviar a candidatura?",
+        (_, ApprovalGate::Message) => "Aprovar a mensagem?",
     };
     let mut body = match job {
         Some(job) => format!("{} · {}", job.company, job.title),

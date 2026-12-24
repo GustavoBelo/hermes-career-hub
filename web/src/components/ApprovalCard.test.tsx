@@ -148,3 +148,68 @@ describe("ApprovalCard Gate 2 2-tap confirmation & inline revision", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
+
+describe("ApprovalCard curation_only mode (Julia)", () => {
+  const curationJob: Job = {
+    ...sampleJob,
+    id: "job_granado",
+    company: "Granado",
+    title: "Analista de Marketing Pleno",
+    stage: "new",
+    source_url: "https://granado.gupy.io/jobs/13021210",
+    location: "São Paulo - SP",
+    work_model: "presencial",
+    score: 94,
+    dossier_path: null,
+  };
+
+  const curationApproval: Approval = {
+    ...gate2Approval,
+    id: "apr_cur_1",
+    job_id: "job_granado",
+    gate: "prepare",
+    revision_id: "cur_1",
+    revision_number: 1,
+    payload_json: {
+      summary: "Eventos, parcerias estratégicas com marcas e influenciadores e negociação de contratos.",
+      deadline: "09/02/2027",
+      authored_by: "agent",
+    },
+  };
+
+  it("renders curation buttons, job link, and reason chips without Gate 1/2 jargon", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const onMarkApplied = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ApprovalCard
+        approval={curationApproval}
+        job={curationJob}
+        approvalMode="curation_only"
+        onDecide={onDecide}
+        onCreateRevision={vi.fn()}
+        onMarkApplied={onMarkApplied}
+      />,
+    );
+
+    expect(screen.getByText("Curadoria")).toBeInTheDocument();
+    expect(screen.queryByText(/Portão/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Editar \(nova revisão\)/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Ver vaga/i })).toHaveAttribute(
+      "href",
+      "https://granado.gupy.io/jobs/13021210",
+    );
+    expect(screen.getByText(/Prazo: 09\/02\/2027/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Tenho interesse/i }));
+    expect(onDecide).toHaveBeenCalledWith(curationApproval, "approved", undefined);
+
+    await user.click(screen.getByRole("button", { name: /Já me candidatei/i }));
+    expect(onMarkApplied).toHaveBeenCalledWith(curationApproval, undefined);
+
+    await user.click(screen.getByRole("button", { name: "Longe / presencial" }));
+    await user.click(screen.getByRole("button", { name: /Não é para mim/i }));
+    expect(onDecide).toHaveBeenLastCalledWith(curationApproval, "rejected", "Longe / presencial");
+  });
+});

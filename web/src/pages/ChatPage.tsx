@@ -15,6 +15,7 @@ import {
   apiClient,
   type Approval,
   type ApprovalDecision,
+  type ApprovalMode,
   type ApprovalPayload,
   type ChatMessage,
   type ChatSearchHit,
@@ -42,11 +43,13 @@ interface ChatPageProps {
   jobsById: Record<string, Job>;
   approvalsById: Record<string, Approval>;
   pendingApprovalJobIds: Set<string>;
+  approvalMode?: ApprovalMode;
   onSelectThread: (threadId: string | null) => void;
   onSendMessage: (threadId: string, content: string) => Promise<void>;
   onMarkRead: (threadId: string, lastMessageId?: string) => Promise<void>;
   onDecideApproval: (approval: Approval, decision: ApprovalDecision, note?: string) => Promise<void>;
   onCreateApprovalRevision: (approval: Approval, updatedPayload: ApprovalPayload) => Promise<void>;
+  onMarkApplied?: (approval: Approval, note?: string) => Promise<void>;
   onOpenDossier: (job: Job) => void;
 }
 
@@ -59,11 +62,13 @@ export function ChatPage({
   jobsById,
   approvalsById,
   pendingApprovalJobIds,
+  approvalMode = "two_stage",
   onSelectThread,
   onSendMessage,
   onMarkRead,
   onDecideApproval,
   onCreateApprovalRevision,
+  onMarkApplied,
   onOpenDossier,
 }: ChatPageProps) {
   const [draft, setDraft] = useState("");
@@ -246,8 +251,10 @@ export function ChatPage({
             approval={linkedApproval}
             job={jobsById[linkedApproval.job_id]}
             compact
+            approvalMode={approvalMode}
             onDecide={onDecideApproval}
             onCreateRevision={onCreateApprovalRevision}
+            onMarkApplied={onMarkApplied}
           />
         </div>
       );

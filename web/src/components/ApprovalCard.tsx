@@ -1,11 +1,15 @@
 import { useState } from "react";
-import { CheckCircle2, Edit3, FileCheck2, ShieldAlert, XCircle } from "lucide-react";
-import type { Approval, ApprovalDecision, ApprovalPayload, Job } from "../api/types";
+import { CheckCircle2, Edit3, ExternalLink, FileCheck2, Send, ShieldAlert, XCircle } from "lucide-react";
+import type { Approval, ApprovalDecision, ApprovalMode, ApprovalPayload, Job } from "../api/types";
 import {
   APPROVAL_GATE_LABELS,
   APPROVAL_STATUS_LABELS,
+  CURATION_APPLIED_MARKER,
+  CURATION_REJECTION_REASONS,
   formatBytes,
   formatDateTimeBr,
+  isCurationAppliedNote,
+  stripCurationAppliedMarker,
 } from "../lib/format";
 import { ApprovalFileModal } from "./ApprovalFileModal";
 
@@ -13,8 +17,10 @@ interface ApprovalCardProps {
   approval: Approval;
   job?: Job;
   compact?: boolean;
+  approvalMode?: ApprovalMode;
   onDecide: (approval: Approval, decision: ApprovalDecision, note?: string) => Promise<void>;
   onCreateRevision: (approval: Approval, updatedPayload: ApprovalPayload) => Promise<void>;
+  onMarkApplied?: (approval: Approval, note?: string) => Promise<void>;
 }
 
 const PREVIEWABLE = /\.(pdf|png|jpe?g|webp|md|txt)$/i;
@@ -28,8 +34,10 @@ export function ApprovalCard({
   approval,
   job,
   compact = false,
+  approvalMode = "two_stage",
   onDecide,
   onCreateRevision,
+  onMarkApplied,
 }: ApprovalCardProps) {
   const [armedGate2, setArmedGate2] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -52,9 +60,12 @@ export function ApprovalCard({
   const [draftText, setDraftText] = useState(initialDraft);
 
   const isPending = approval.status === "pending";
-  const isGate2 = approval.gate === "submit";
+  const isCuration = approvalMode === "curation_only" && approval.gate === "prepare";
+  const isGate2 = !isCuration && approval.gate === "submit";
   const files = Array.isArray(payload.files) ? payload.files : [];
   const overallSha = payload.sha256 || files[0]?.sha256 || approval.revision_id;
+  const deadline = typeof payload.deadline === "string" && payload.deadline ? payload.deadline : null;
+  const appliedByNote = isCuration && approval.status === "approved" && isCurationAppliedNote(approval.decision_note);
 
   const runDecision = async (decision: ApprovalDecision) => {
     setBusy(true);
@@ -68,6 +79,35 @@ export function ApprovalCard({
     } finally {
       setBusy(false);
     }
+  };
+
+  const runMarkApplied = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const note = decisionNote.trim() || undefined;
+      if (onMarkApplied) {
+        await onMarkApplied(approval, note);
+      } else {
+        const fullNote = note ? `${CURATION_APPLIED_MARKER} ${note}` : CURATION_APPLIED_MARKER;
+        await onDecide(approval, "approved", fullNote);
+      }
+      setDecisionNote("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao marcar como aplicada.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleReasonChip = (reason: string) => {
+    setDecisionNote((prev) => {
+      const trimmed = prev.trim();
+      if (trimmed === reason) return "";
+      if (!trimmed) return reason;
+      if (trimmed.includes(reason)) return trimmed;
+      return `${trimmed}; ${reason}`;
+    });
   };
 
   const saveNewRevision = async () => {
@@ -93,9 +133,32 @@ export function ApprovalCard({
   const statusBadgeClass =
     approval.status === "pending"
       ? "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200"
-      : approval.status === "approved"
-        ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200"
-        : "bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200";
+      : appliedByNote
+        ? "bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200"
+        : approval.status === "approved"
+          ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200"
+          : "bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200";
+
+  const statusLabel = isCuration
+    ? approval.status === "pending"
+      ? "Para avaliar"
+      : appliedByNote
+        ? "Já me candidatei"
+        : approval.status === "approved"
+          ? "Tenho interesse"
+          : approval.status === "rejected"
+            ? "Não é para mim"
+            : APPROVAL_STATUS_LABELS[approval.status]
+    : APPROVAL_STATUS_LABELS[approval.status];
+
+  const metaParts = isCuration
+    ? [
+        job?.location,
+        job?.work_model,
+        job?.score !== null && job?.score !== undefined ? `Nota ${Math.round(job.score)}` : null,
+        deadline && deadline !== "não informado" ? `Prazo: ${deadline}` : null,
+      ].filter(Boolean)
+    : [];
 
   return (
     <article
@@ -103,32 +166,55 @@ export function ApprovalCard({
       className={`rounded-2xl border border-slate-200 bg-white wrap-anywhere shadow-sm dark:border-slate-800 dark:bg-slate-900 ${
         compact ? "p-3" : "p-4"
       }`}
-      aria-label={`Aprovação Rev. ${approval.revision_number}`}
+      aria-label={isCuration ? `Curadoria · ${job?.title ?? approval.job_id}` : `Aprovação Rev. ${approval.revision_number}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-900 dark:bg-sky-900/50 dark:text-sky-200">
-              {APPROVAL_GATE_LABELS[approval.gate]}
+              {isCuration ? "Curadoria" : APPROVAL_GATE_LABELS[approval.gate]}
             </span>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              Rev. {approval.revision_number}
-            </span>
+            {!isCuration && (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                Rev. {approval.revision_number}
+              </span>
+            )}
             <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass}`}>
-              {APPROVAL_STATUS_LABELS[approval.status]}
+              {statusLabel}
             </span>
           </div>
           <h3 className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-50">
             {job ? `${job.company} · ${job.title}` : `Vaga ${approval.job_id}`}
           </h3>
-          <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            ID revisão: {approval.revision_id} · sha256:{shortSha(overallSha)}
-            {payload.authored_by === "human" ? " · editado por humano" : ""}
-          </p>
+          {isCuration ? (
+            metaParts.length > 0 && (
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {metaParts.join(" · ")}
+              </p>
+            )
+          ) : (
+            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              ID revisão: {approval.revision_id} · sha256:{shortSha(overallSha)}
+              {payload.authored_by === "human" ? " · editado por humano" : ""}
+            </p>
+          )}
         </div>
-        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-          {formatDateTimeBr(approval.created_at)}
-        </span>
+        <div className="flex items-center gap-2">
+          {isCuration && job?.source_url && (
+            <a
+              href={job.source_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+            >
+              Ver vaga
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            {formatDateTimeBr(approval.created_at)}
+          </span>
+        </div>
       </div>
 
       {payload.summary && (
@@ -274,7 +360,76 @@ export function ApprovalCard({
             </div>
           )}
 
-          {!armedGate2 && (
+          {!armedGate2 && isCuration && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runDecision("approved")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Tenho interesse
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runMarkApplied()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Já me candidatei
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runDecision("rejected")}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-300 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Não é para mim
+                </button>
+              </div>
+
+              {!compact && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Motivos rápidos">
+                    {CURATION_REJECTION_REASONS.map((reason) => {
+                      const selected = decisionNote.includes(reason);
+                      return (
+                        <button
+                          key={reason}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => toggleReasonChip(reason)}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                            selected
+                              ? "border-rose-400 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200"
+                              : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
+                          }`}
+                        >
+                          {reason}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="text"
+                    value={decisionNote}
+                    onChange={(e) => setDecisionNote(e.target.value)}
+                    placeholder="Motivo ou observação (ajusta a busca da Kate)…"
+                    aria-label="Motivo ou observação da avaliação"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {!armedGate2 && !isCuration && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -325,7 +480,7 @@ export function ApprovalCard({
             </div>
           )}
 
-          {!compact && (
+          {!compact && !isCuration && (
             <input
               type="text"
               value={decisionNote}
@@ -340,8 +495,14 @@ export function ApprovalCard({
 
       {!isPending && approval.decided_at && (
         <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
-          Decidido por {approval.decided_by ?? "usuário"} em {formatDateTimeBr(approval.decided_at)}
-          {approval.decision_note ? `: "${approval.decision_note}"` : ""}
+          {isCuration ? "Avaliado" : `Decidido por ${approval.decided_by ?? "usuário"}`} em{" "}
+          {formatDateTimeBr(approval.decided_at)}
+          {(() => {
+            const note = isCuration
+              ? stripCurationAppliedMarker(approval.decision_note)
+              : approval.decision_note;
+            return note ? `: "${note}"` : "";
+          })()}
         </p>
       )}
 

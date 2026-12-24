@@ -30,6 +30,60 @@ export const ACTIVE_KANBAN_STAGES: JobStage[] = [
   "offer",
 ];
 
+export const CURATION_KANBAN_STAGES: JobStage[] = [
+  "new",
+  "triaged",
+  "applied",
+  "screening",
+  "interview",
+  "offer",
+];
+
+export const CURATION_ALL_STAGES: JobStage[] = [
+  "new",
+  "triaged",
+  "applied",
+  "screening",
+  "interview",
+  "offer",
+  "hired",
+  "rejected",
+  "withdrawn",
+  "closed",
+];
+
+export const CURATION_STAGE_LABEL_OVERRIDES: Partial<Record<JobStage, string>> = {
+  triaged: "Interesse",
+  applied: "Aplicada",
+  rejected: "Descartada",
+};
+
+export function stageLabel(stage: JobStage, isCuration: boolean): string {
+  if (isCuration && CURATION_STAGE_LABEL_OVERRIDES[stage]) {
+    return CURATION_STAGE_LABEL_OVERRIDES[stage]!;
+  }
+  return JOB_STAGE_META[stage].label;
+}
+
+export const CURATION_APPLIED_MARKER = "[ja-me-candidatei]";
+
+export const CURATION_REJECTION_REASONS = [
+  "Fora da minha área",
+  "Senioridade errada",
+  "Longe / presencial",
+  "Empresa não interessa",
+  "Já fechou",
+] as const;
+
+export function isCurationAppliedNote(note: string | null | undefined): boolean {
+  return Boolean(note && note.trim().startsWith(CURATION_APPLIED_MARKER));
+}
+
+export function stripCurationAppliedMarker(note: string | null | undefined): string {
+  if (!note) return "";
+  return note.replace(/^\[ja-me-candidatei\]\s*/i, "").trim();
+}
+
 export const APPROVAL_GATE_LABELS: Record<ApprovalGate, string> = {
   prepare: "Portão 1 · Preparar pacote",
   submit: "Portão 2 · Envio definitivo",

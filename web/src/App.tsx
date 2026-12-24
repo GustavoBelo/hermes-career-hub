@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { DossierModal } from "./components/DossierModal";
 import { RadioMiniPlayer } from "./components/RadioMiniPlayer";
+import { CURATION_APPLIED_MARKER } from "./lib/format";
 import { removeCurrentDevicePush } from "./pwa/push";
 import { useAppRouter, type AppTab } from "./lib/router";
 import { useTheme } from "./lib/theme";
@@ -189,6 +190,19 @@ export function App() {
     [],
   );
 
+  const handleMarkApplied = useCallback(async (approval: Approval, note?: string) => {
+    const clean = note?.trim();
+    const fullNote = clean ? `${CURATION_APPLIED_MARKER} ${clean}` : CURATION_APPLIED_MARKER;
+    const updated = await apiClient.decideApproval(approval.id, {
+      revision_id: approval.revision_id,
+      decision: "approved",
+      decision_note: fullNote,
+    });
+    dispatch({ type: "sse.approval_upsert", approval: updated });
+    const moved = await apiClient.moveJobStage(approval.job_id, "applied");
+    setJobs((prev) => prev.map((j) => (j.id === approval.job_id ? moved : j)));
+  }, []);
+
   const handleCreateApprovalRevision = useCallback(
     async (approval: Approval, updatedPayload: ApprovalPayload) => {
       const created = await apiClient.createApproval({
@@ -241,6 +255,7 @@ export function App() {
   }
 
   const radioEnabled = me.features?.radio !== false;
+  const approvalMode = me.approval_mode ?? "two_stage";
   const navItems: Array<{
     id: AppTab;
     label: string;
@@ -251,7 +266,7 @@ export function App() {
     { id: "chat", label: "Chat", path: "/chat", icon: MessageSquare, badge: totalUnread },
     {
       id: "aprovacoes",
-      label: "Aprovações",
+      label: approvalMode === "curation_only" ? "Curadoria" : "Aprovações",
       path: "/aprovacoes",
       icon: CheckSquare,
       badge: pendingApprovalsCount,
@@ -357,11 +372,13 @@ export function App() {
                 jobsById={jobsById}
                 approvalsById={approvalsById}
                 pendingApprovalJobIds={pendingApprovalJobIds}
+                approvalMode={approvalMode}
                 onSelectThread={handleSelectThread}
                 onSendMessage={handleSendMessage}
                 onMarkRead={handleMarkRead}
                 onDecideApproval={handleDecideApproval}
                 onCreateApprovalRevision={handleCreateApprovalRevision}
+                onMarkApplied={handleMarkApplied}
                 onOpenDossier={setDossierJob}
               />
             )}
@@ -370,8 +387,10 @@ export function App() {
               <ApprovalsPage
                 approvals={liveState.approvals}
                 jobsById={jobsById}
+                approvalMode={approvalMode}
                 onDecide={handleDecideApproval}
                 onCreateRevision={handleCreateApprovalRevision}
+                onMarkApplied={handleMarkApplied}
               />
             )}
 
@@ -379,6 +398,7 @@ export function App() {
               <FunnelPage
                 jobs={jobs}
                 pendingApprovalJobIds={pendingApprovalJobIds}
+                approvalMode={approvalMode}
                 onMoveStage={handleMoveStage}
                 onOpenJobChat={handleOpenJobChat}
                 onOpenDossier={setDossierJob}

@@ -548,7 +548,7 @@ async fn create_approval(
     let notify = !req.silent && caller.kind == CallerKind::Agent;
     if notify && let Some(account) = state.config.account(&caller.account_id) {
         let job = db.get_job(&approval.job_id).unwrap_or_default();
-        let (title, body) = approval_prompt(&approval, job.as_ref());
+        let (title, body) = approval_prompt(&approval, job.as_ref(), account.approval_mode);
         let notif = NotificationMessage {
             title,
             body,
