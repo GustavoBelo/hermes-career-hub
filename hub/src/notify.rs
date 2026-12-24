@@ -53,11 +53,8 @@ pub fn approval_prompt(
     job: Option<&Job>,
     approval_mode: ApprovalMode,
 ) -> (String, String) {
-    let is_cv_ready = approval
-        .payload_json
-        .get("kind")
-        .and_then(|v| v.as_str())
-        == Some("cv_ready");
+    let is_cv_ready =
+        approval.payload_json.get("kind").and_then(|v| v.as_str()) == Some("cv_ready");
     let title = match (approval_mode, approval.gate, is_cv_ready) {
         (ApprovalMode::CurationOnly, ApprovalGate::Prepare, true) => "Currículo ATS pronto",
         (ApprovalMode::CurationOnly, ApprovalGate::Prepare, false) => "Nova vaga para avaliar",
